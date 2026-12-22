@@ -680,6 +680,12 @@ body.modal-open {
   flex-wrap: wrap;
 }
 
+.participants-hidden-message {
+  color: #a0a0a0;
+  font-size: 0.95rem;
+  padding: 8px 12px;
+}
+
 .participant {
   display: flex;
   align-items: center;

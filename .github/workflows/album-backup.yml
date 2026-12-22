@@ -1,0 +1,35 @@
+name: Encrypted album backup
+
+on:
+  schedule:
+    - cron: "17 2 * * *"
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+concurrency:
+  group: album-backup
+  cancel-in-progress: false
+
+jobs:
+  backup:
+    if: github.ref == 'refs/heads/main'
+    runs-on: [self-hosted, Windows, X64, musicframe-backup]
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: main
+      - name: Encrypt and commit album snapshot
+        shell: powershell
+        env:
+          AGE_RECIPIENT: ${{ vars.AGE_RECIPIENT }}
+        run: |
+          $file = node .github/scripts/album-backup.js
+          if ($LASTEXITCODE -ne 0) { throw "Album backup failed." }
+          git add -- "$file"
+          if ($LASTEXITCODE -ne 0) { throw "Could not stage encrypted backup." }
+          git -c user.name="musicframe backup" -c user.email="musicframe-backup@users.noreply.github.com" commit -m "Add encrypted album backup" -m "Co-authored-by: Copilot <223556219+Copilot@users.noreply.github.com>"
+          if ($LASTEXITCODE -ne 0) { throw "Could not commit encrypted backup." }
+          git push origin HEAD:main
+          if ($LASTEXITCODE -ne 0) { throw "Could not push encrypted backup." }

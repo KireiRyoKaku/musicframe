@@ -7,6 +7,7 @@ A collaborative music review website with Google authentication and cloud-based 
 - **Google Sign-In**: Secure authentication with Google Identity Services
 - **Join Monthly Discussions**: Click to participate in each month's music review
 - **Firebase Cloud Storage**: Participants and albums synced across all users in real-time
+- **Private Album Attribution**: Participant identities and album ownership stay hidden until voting is complete
 - **YouTube Music Integration**: Automatically search and add albums with cover art
 - **User Restrictions**: Only approved users can sign in (configurable)
 - **Monthly Navigation**: Browse through different months with arrow buttons
@@ -244,3 +245,67 @@ Just add a new key to `monthData` with the format `YYYY-MM`:
 - Check browser console for Firebase errors
 - Verify Firebase security rules are published
 - Make sure Firestore database is created and enabled
+
+## Encrypted album backups
+
+The GitHub Actions workflow backs up the Firestore `albums` collection daily at
+02:17 UTC and can also be started manually. It runs on your own Windows machine,
+encrypts each snapshot with [age](https://github.com/FiloSottile/age), and commits
+only the encrypted file to `backups/albums/`. The computer and runner must be
+online. Scheduled Actions can be delayed; check the Actions tab for failures.
+These backups start when configured and cannot recover earlier deletions. They
+do not include participants, other collections, or Firestore subcollections.
+Firestore reads count against the project's quota.
+
+### Setup
+
+1. Install Node.js 18 or later, Git, and the age Windows tools on the runner.
+   Make sure `node`, `git`, `age`, and `age-keygen` are on the runner's PATH.
+2. On that computer, create a key in a restricted folder **outside this repository**:
+   ```powershell
+   $keyDir = "$env:USERPROFILE\musicframe-keys"
+   New-Item -ItemType Directory -Force -Path $keyDir
+   icacls $keyDir /inheritance:r /grant:r "$($env:USERDOMAIN)\$($env:USERNAME):(OI)(CI)F"
+   if ($LASTEXITCODE -ne 0) { throw "Could not restrict key directory permissions." }
+   age-keygen -o "$keyDir\album-backup-key.txt"
+   age-keygen -y "$keyDir\album-backup-key.txt"
+   ```
+   Check the folder's Windows security settings and restrict access to your
+   account. The age key generator may still warn about Windows file permissions.
+   Save a separate secure copy of the key file. Anyone with the key can read
+   every backup; losing it makes the backups unrecoverable. Never commit it.
+3. In the repository's **Settings → Secrets and variables → Actions →
+   Variables**, create `AGE_RECIPIENT` using the public key printed by the
+   second command, not the private key file.
+4. Under **Settings → Actions → Runners**, add a self-hosted Windows x64 runner
+   with the label `musicframe-backup`. Follow GitHub's setup instructions and
+   keep the runner running. Restart it after changing its PATH. Under **Actions
+   → General → Workflow permissions**, allow read and write permissions.
+5. Commit and push this workflow to `main`, then run **Encrypted album backup**
+   from the Actions tab to verify it. A failed encryption, read, commit, or push
+   fails the job rather than publishing an incomplete snapshot.
+
+**Runner security:** This is a public repository. Anyone able to change a
+workflow that targets your self-hosted runner could execute code on its machine.
+Use a dedicated, minimally privileged machine or account, restrict repository
+write access, and do not run untrusted pull-request code on the runner.
+Backups do not change the existing Firestore security rules.
+
+### Restore a deleted album
+
+Install age and Node.js on the restoring machine. First preview a backup locally:
+
+```powershell
+node .github\scripts\restore-album.js backups\albums\YOUR_BACKUP.json.age --identity "$env:USERPROFILE\musicframe-keys\album-backup-key.txt"
+```
+
+Copy the ID of the album to restore, then run:
+
+```powershell
+node .github\scripts\restore-album.js backups\albums\YOUR_BACKUP.json.age --identity "$env:USERPROFILE\musicframe-keys\album-backup-key.txt" --id ALBUM_ID --apply
+```
+
+The restore preserves the album's original ID and stored Firestore field types,
+including ratings and comments. It refuses to overwrite an existing document.
+Firestore-managed creation and update timestamps are recreated, not restored.
+The current Firestore rules must allow creation; permission errors are reported.

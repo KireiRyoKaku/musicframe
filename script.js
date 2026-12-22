@@ -194,6 +194,10 @@ function getMonthKey(date = currentDate) {
   return `${year}-${String(month + 1).padStart(2, "0")}`;
 }
 
+function areParticipantIdentitiesRevealed() {
+  return getMonthKey() < getMonthKey(new Date()) || isVotingComplete();
+}
+
 function isLocalPreviewHost() {
   return LOCAL_PREVIEW_HOSTS.has(window.location.hostname);
 }
@@ -2409,6 +2413,7 @@ async function updateDisplay() {
   const year = currentDate.getFullYear();
   const month = currentDate.getMonth();
   const monthKey = getMonthKey();
+  window.votingEnded = false;
 
   // Update month/year display
   document.getElementById("currentMonth").textContent = monthNames[month];
@@ -3417,6 +3422,16 @@ function updateParticipants(participants) {
     return;
   }
 
+  if (!areParticipantIdentitiesRevealed()) {
+    const hiddenMsg = document.createElement("div");
+    hiddenMsg.className = "participants-hidden-message";
+    hiddenMsg.textContent = `${participants.length} participant${
+      participants.length === 1 ? "" : "s"
+    } · identities and album picks are hidden until voting is complete.`;
+    participantsList.appendChild(hiddenMsg);
+    return;
+  }
+
   // Use cached participant colors
   const participantColors = PARTICIPANT_COLORS;
 
@@ -3521,6 +3536,7 @@ function updateParticipants(participants) {
 // Update albums grid
 function updateAlbums(albums) {
   const albumsGrid = document.getElementById("albumsGrid");
+  const identitiesRevealed = areParticipantIdentitiesRevealed();
 
   // Clear existing content
   albumsGrid.innerHTML = "";
@@ -3589,24 +3605,23 @@ function updateAlbums(albums) {
     const card = document.createElement("div");
     card.className = "album-card";
 
-    // Add data attribute for the person who added it
-    card.dataset.addedBy = album.addedBy;
-
-    // Assign color based on participant
-    const participant = document.querySelector(
-      `.participant[data-email="${album.addedBy}"]`,
-    );
+    const participant = identitiesRevealed
+      ? document.querySelector(
+          `.participant[data-email="${album.addedBy}"]`,
+        )
+      : null;
     const colorIndex = participant?.dataset.colorIndex || 0;
     const colors = getParticipantColors();
     const color = colors[colorIndex % colors.length];
 
-    // Apply the participant's color to the album border
-    card.style.setProperty("--album-border", color.border);
-    card.style.setProperty("--album-shadow", color.shadow);
+    if (identitiesRevealed) {
+      card.dataset.addedBy = album.addedBy;
+      card.style.setProperty("--album-border", color.border);
+      card.style.setProperty("--album-shadow", color.shadow);
+    }
 
-    // Highlight user's own album with special class (but still use their color)
     const isUserAlbum = currentUser && album.addedBy === currentUser.email;
-    if (isUserAlbum) {
+    if (identitiesRevealed && isUserAlbum) {
       card.classList.add("user-album");
     }
 
@@ -3621,16 +3636,17 @@ function updateAlbums(albums) {
       });
     }
 
-    // Add hover listeners to highlight participant
-    card.addEventListener("mouseenter", () => {
-      card.classList.add("album-hover");
-      highlightParticipant(album.addedBy);
-    });
+    if (identitiesRevealed) {
+      card.addEventListener("mouseenter", () => {
+        card.classList.add("album-hover");
+        highlightParticipant(album.addedBy);
+      });
 
-    card.addEventListener("mouseleave", () => {
-      card.classList.remove("album-hover");
-      unhighlightParticipant(album.addedBy);
-    });
+      card.addEventListener("mouseleave", () => {
+        card.classList.remove("album-hover");
+        unhighlightParticipant(album.addedBy);
+      });
+    }
 
     const cover = document.createElement("div");
     cover.className = "album-cover";
@@ -3850,7 +3866,7 @@ function updateAlbums(albums) {
     const userIsModerator = currentUser && isModerator(currentUser.email);
 
     // Add buttons for user's own album OR if user is a moderator
-    if (isUserAlbum || userIsModerator) {
+    if (identitiesRevealed && (isUserAlbum || userIsModerator)) {
       // Show delete button if: (album not locked) OR (user is moderator)
       if (!album.locked || userIsModerator) {
         const deleteBtn = document.createElement("button");
@@ -3909,7 +3925,12 @@ function updateAlbums(albums) {
     }
 
     // Add unlock button for moderators on locked albums that aren't theirs
-    if (userIsModerator && album.locked && !isUserAlbum) {
+    if (
+      identitiesRevealed &&
+      userIsModerator &&
+      album.locked &&
+      !isUserAlbum
+    ) {
       const unlockBtn = document.createElement("button");
       unlockBtn.className = "unlock-btn";
       unlockBtn.textContent = "🔓";
@@ -3922,7 +3943,12 @@ function updateAlbums(albums) {
     }
 
     // Add lock button for moderators on unlocked albums that aren't theirs
-    if (userIsModerator && !album.locked && !isUserAlbum) {
+    if (
+      identitiesRevealed &&
+      userIsModerator &&
+      !album.locked &&
+      !isUserAlbum
+    ) {
       const lockBtn = document.createElement("button");
       lockBtn.className = "lock-btn";
       lockBtn.textContent = "🔓";
@@ -3935,7 +3961,7 @@ function updateAlbums(albums) {
     }
 
     // Add edit button for moderators on other people's albums
-    if (userIsModerator && !isUserAlbum) {
+    if (identitiesRevealed && userIsModerator && !isUserAlbum) {
       const editBtn = document.createElement("button");
       editBtn.className = "edit-btn";
       editBtn.textContent = "✎";
@@ -7019,6 +7045,8 @@ async function loadAlbums(monthKey) {
       (albums.length > 0 && albums.every((a) => a.votingEnded === true)) ||
       allRevealed;
 
+    updateParticipants(participants);
+
     // Update the albums array
     updateAlbums(albums);
     updateAddAlbumButton(albums);
@@ -7032,6 +7060,8 @@ async function loadAlbums(monthKey) {
     }
   } catch (error) {
     console.error("Error loading albums:", error);
+    window.votingEnded = false;
+    updateParticipants(window.currentParticipants || []);
     updateAlbums([]);
     updateAddAlbumButton([]);
   }
@@ -7052,8 +7082,8 @@ function updateVoteBestAlbumButton() {
   const albums = window.currentAlbums || [];
   const participants = window.currentParticipants || [];
 
-  // Show button if there are at least 2 albums and at least 2 participants
-  if (albums.length >= 2 && participants.length >= 2 && currentUser) {
+  // Allow voting to be completed even when only one person or album is present.
+  if (albums.length >= 1 && participants.length >= 1 && currentUser) {
     btn.classList.remove("hidden");
 
     // Check if everyone has voted on every album
@@ -7075,7 +7105,14 @@ function updateVoteBestAlbumButton() {
       btn.disabled = false;
       btn.classList.remove("joined");
     } else {
-      btn.textContent = allVoted ? "🏆 Reveal Winner" : "🏆 Vote Best Album";
+      btn.textContent =
+        albums.length === 1
+          ? allVoted
+            ? "👁 Reveal Votes"
+            : "🗳️ Rate Album"
+          : allVoted
+            ? "🏆 Reveal Winner"
+            : "🏆 Vote Best Album";
       btn.disabled = false;
       btn.classList.remove("joined");
     }
