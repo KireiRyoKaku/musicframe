@@ -1,0 +1,702 @@
+const test = require("node:test");
+const assert = require("node:assert/strict");
+const fs = require("node:fs");
+const vm = require("node:vm");
+const SeasonCore = require("../season-core");
+const SeasonDurations = require("../season-durations");
+
+class Node {
+  constructor() {
+    this.children = [];
+    this.className = "";
+    this.attributes = {};
+    this.dataset = {};
+    this.style = { setProperty(name, value) { this[name] = value; } };
+    this.handlers = {};
+    this.textContent = "";
+    this.classList = {
+      add: (...names) => this.updateClasses(names, true),
+      remove: (...names) => this.updateClasses(names, false),
+      contains: (name) => this.className.split(/\s+/).includes(name),
+    };
+  }
+  updateClasses(names, add) {
+    const classes = new Set(this.className.split(/\s+/).filter(Boolean));
+    names.forEach((name) => add ? classes.add(name) : classes.delete(name));
+    this.className = [...classes].join(" ");
+  }
+  append(...nodes) {
+    for (const node of nodes) {
+      node.remove();
+      node.parent = this;
+      this.children.push(node);
+    }
+  }
+  appendChild(node) { this.append(node); }
+  prepend(node) {
+    node.remove();
+    node.parent = this;
+    this.children.unshift(node);
+  }
+  remove() {
+    if (!this.parent) return;
+    this.parent.children.splice(this.parent.children.indexOf(this), 1);
+    this.parent = null;
+  }
+  replaceWith(node) {
+    const index = this.parent.children.indexOf(this);
+    node.remove();
+    node.parent = this.parent;
+    this.parent.children[index] = node;
+    this.parent = null;
+  }
+  replaceChildren(...nodes) {
+    this.children.forEach((node) => { node.parent = null; });
+    this.children = [];
+    this.append(...nodes);
+  }
+  setAttribute(name, value) { this.attributes[name] = value; }
+  removeAttribute(name) { delete this.attributes[name]; }
+  addEventListener(name, handler) { this.handlers[name] = handler; }
+  click() { if (!this.disabled) return this.handlers.click(); }
+  querySelector(selector) {
+    return this.children.flatMap((child) => [child, ...child.descendants()])
+      .find((child) => child.classList.contains(selector.slice(1))) || null;
+  }
+  querySelectorAll() { return []; }
+  descendants() { return this.children.flatMap((child) => [child, ...child.descendants()]); }
+  getBoundingClientRect() {
+    const left = (this.parent?.parent?.children.indexOf(this.parent) || 0) * 100;
+    return { left, right: left + 80, top: 0, bottom: 80, width: 80, height: 80 };
+  }
+  scrollIntoView() {}
+  animate(frames, options) { this.animation = { frames, options }; }
+  get lastElementChild() { return this.children[this.children.length - 1]; }
+  get parentNode() { return this.parent || null; }
+}
+
+function createFrameys(albums, reducedMotion = false, db = null) {
+  const nodes = new Map();
+  const timers = new Map();
+  const errors = [];
+  const moderators = new Set(["x", "y", "moderator"]);
+  const documentHandlers = new Map();
+  let nextTimer = 0;
+  const document = {
+    createElement: () => new Node(),
+    createElementNS: () => new Node(),
+    getElementById(id) {
+      if (!nodes.has(id)) nodes.set(id, new Node());
+      return nodes.get(id);
+    },
+    querySelectorAll: () => [],
+    addEventListener(name, callback) {
+      if (!documentHandlers.has(name)) documentHandlers.set(name, new Set());
+      documentHandlers.get(name).add(callback);
+    },
+    removeEventListener(name, callback) { documentHandlers.get(name)?.delete(callback); },
+    dispatchEvent(event) { documentHandlers.get(event.type)?.forEach((callback) => callback(event)); },
+  };
+  const context = {
+    document, SeasonCore, SeasonDurations, db,
+    console: { error: (...args) => errors.push(args), warn: (...args) => console.warn(...args) },
+    currentUser: { email: "x" },
+    auth: { currentUser: { email: "x" }, onAuthStateChanged(callback) { this.callback = callback; } },
+    isModerator: (email) => moderators.has(email),
+    isTrackPreviewMode: () => false,
+    getMonthKey: () => "2026-12",
+    window: { addEventListener() {}, removeEventListener() {}, matchMedia: () => ({ matches: reducedMotion }) },
+    setTimeout(callback, delay) {
+      const id = ++nextTimer;
+      timers.set(id, { callback, delay });
+      return id;
+    },
+    clearTimeout(id) { timers.delete(id); },
+    getAnimalEmojiForUser: () => "*",
+    addRatingIndicator(row, rating) {
+      const indicator = new Node();
+      indicator.textContent = String(rating);
+      row.append(indicator);
+    },
+  };
+  vm.createContext(context);
+  const source = fs.readFileSync(require.resolve("../season.js"), "utf8")
+    .replace("  function stopListeners() {",
+      "  globalThis.testHooks = { setSeason(value) { season = value; }, renderStats, makeBracketGame, makeLegacyGame, makeGameFlow };\n  function stopListeners() {");
+  vm.runInContext(source, context);
+  context.testHooks.setSeason({
+    start: "2025-11", end: "2025-11", albums, participants: [], voters: ["x", "y"], durations: new Map(), frameyTimers: [],
+    summary: SeasonCore.summarize(albums, "2026-12"),
+    genres: SeasonDurations.summarizeGenres(albums),
+  });
+  context.testHooks.renderStats();
+  return { nodes, timers, errors, moderators, context, ...context.testHooks };
+}
+
+function rated(id, title, rating) {
+  return { id, title, monthKey: "2025-11", albumRatings: { user: rating } };
+}
+
+function mockDatabase(entries = []) {
+  const documents = new Map(entries);
+  const subscribers = new Map();
+  let nextId = 0;
+  const snapshot = (id) => ({ exists: documents.has(id), data: () => documents.get(id) });
+  const db = {
+    collection() {
+      return {
+        where() {
+          return {
+            where() {
+              return { async get() { return { docs: [] }; } };
+            },
+          };
+        },
+        doc(id) {
+          if (!id) id = `generated-${++nextId}`;
+          return {
+            id,
+            onSnapshot(callback) {
+              if (!subscribers.has(id)) {
+                const callbacks = new Set();
+                const notify = (value) => callbacks.forEach((handler) => handler(value));
+                notify.callbacks = callbacks;
+                subscribers.set(id, notify);
+              }
+              subscribers.get(id).callbacks.add(callback);
+              callback(snapshot(id));
+              return () => subscribers.get(id)?.callbacks.delete(callback);
+            },
+            async set(data) {
+              documents.set(id, data);
+              subscribers.get(id)?.(snapshot(id));
+            },
+          };
+        },
+      };
+    },
+    async runTransaction(work) {
+      let written;
+      await work({
+        async get(ref) { return snapshot(ref.id); },
+        set(ref, data) { written = { id: ref.id, data }; },
+      });
+      if (written) {
+        documents.set(written.id, written.data);
+        subscribers.get(written.id)?.(snapshot(written.id));
+      }
+    },
+  };
+  return { db, documents, subscribers, snapshot };
+}
+
+function drawButton(body) {
+  return body.children[1].children.find((node) => node.textContent === "Draw bracket");
+}
+
+function selectExclusions(picker, indexes) {
+  const inputs = picker.descendants().filter((node) => node.type === "checkbox");
+  indexes.forEach((index) => {
+    inputs[index].checked = true;
+    inputs[index].handlers.change();
+  });
+  return inputs;
+}
+
+test("reveals tied winners in place after the animation and preserves it on rerender", () => {
+  const app = createFrameys([rated("z", "Zulu", 9), rated("a", "Alpha", 9), rated("b", "Beta", 7), rated("c", "Charlie", 5)]);
+  const track = app.nodes.get("seasonHighlights");
+  assert.equal(track.children.length, 10);
+  const slide = track.children[9];
+  const body = slide.children[1];
+  const [contenders, button, status, results] = body.children;
+  assert.ok(results.classList.contains("hidden"));
+  assert.equal(contenders.children.length, 4);
+  button.click();
+  assert.equal(track.children[9], slide);
+  assert.equal(button.disabled, true);
+  assert.equal(contenders.attributes["aria-hidden"], "true");
+  assert.ok(contenders.classList.contains("season-framey-revealing"));
+  assert.equal(contenders.children[0].children[1].children[0].textContent, "Zulu");
+  assert.ok(contenders.children.every((row) => row.children[0].animation.options.duration === 2600));
+  assert.deepEqual([...app.timers.values()].map(({ delay }) => delay), [2600, 4100]);
+  app.renderStats();
+  assert.equal(track.children[9], slide);
+  [...app.timers.values()].find(({ delay }) => delay === 2600).callback();
+  assert.ok(contenders.classList.contains("season-framey-unblur"));
+  assert.ok(body.children.some((node) => node.classList.contains("season-framey-celebrate")));
+  [...app.timers.values()].find(({ delay }) => delay === 4100).callback();
+  assert.ok(contenders.classList.contains("hidden"));
+  assert.ok(!contenders.classList.contains("season-framey-revealing"));
+  assert.ok(!results.classList.contains("hidden"));
+  assert.equal(results.children[0].children[0].textContent, "Winners · 1st place");
+  assert.equal(results.children[0].children[1].children.length, 2);
+  assert.equal(results.children[1].children[0].textContent, "2nd place");
+  assert.equal(results.children[2].children[0].textContent, "3rd place");
+  assert.match(status.textContent, /Full results/);
+});
+
+test("reduced motion reveals immediately and empty awards have no reveal button", () => {
+  const app = createFrameys([rated("a", "Album", 8)], true);
+  const body = app.nodes.get("seasonHighlights").children[9].children[1];
+  body.children[1].click();
+  assert.ok(body.children[0].classList.contains("hidden"));
+  assert.ok(!body.children[3].classList.contains("hidden"));
+  assert.equal(app.timers.size, 0);
+
+  const empty = createFrameys([]);
+  const emptyBody = empty.nodes.get("seasonHighlights").children[9].children[1];
+  assert.equal(emptyBody.children.length, 1);
+  assert.equal(emptyBody.children[0].textContent, "No rated albums yet.");
+});
+
+test("shared brackets preserve previous games and reject stale matchup votes", async () => {
+  const albums = [
+    rated("a", "Alpha", 9),
+    { ...rated("b", "Beta", 8), monthKey: "2025-12" },
+    { ...rated("c", "Charlie", 7), monthKey: "2026-01" },
+    { ...rated("d", "Delta", 6), monthKey: "2026-02" },
+  ];
+  const legacyKey = "2025-11_2025-11_albums";
+  const bracketKey = `${legacyKey}_bracket`;
+  const legacy = { candidates: albums, voters: ["x", "y"], champion: 0, next: 1,
+    votes: {}, eliminated: [], round: 1, tied: false, complete: false };
+  const { db, documents, subscribers, snapshot } = mockDatabase([[legacyKey, legacy]]);
+  const app = createFrameys(albums, false, db);
+  const container = new Node();
+  app.makeBracketGame("albums", container);
+  app.makeLegacyGame("albums", container);
+  assert.equal(container.children.length, 2);
+  assert.match(container.children[1].children[0].textContent, /Previous game/);
+  const bracketBody = container.children[0].children[1];
+  await drawButton(bracketBody).click();
+  assert.equal(documents.get(bracketKey).format, "single-elimination-v4");
+  assert.equal(documents.get(legacyKey), legacy);
+  const bracket = bracketBody.children.find((child) => child.classList.contains("season-bracket"));
+  const columns = bracket.children[0].children.slice(1);
+  assert.deepEqual(columns.map((column) => column.children[0].textContent), ["Semifinals", "Final", "Semifinals"]);
+  const match = SeasonCore.currentBracketMatch(documents.get(bracketKey));
+  const voteButtons = bracketBody.children.filter((child) => child.classList.contains("season-choice"));
+  const staleButton = voteButtons[1];
+  await voteButtons[0].click();
+  app.context.currentUser.email = "y";
+  subscribers.get(bracketKey)(snapshot(bracketKey));
+  await bracketBody.children.find((child) => child.classList.contains("season-choice") &&
+    child.textContent.startsWith(albums[match.first].title)).click();
+  assert.notEqual(SeasonCore.currentBracketMatch(documents.get(bracketKey)).id, match.id);
+  const afterVote = documents.get(bracketKey);
+  app.context.currentUser.email = "x";
+  await staleButton.click();
+  assert.equal(documents.get(bracketKey), afterVote);
+  assert.match(app.nodes.get("seasonStatus").textContent, /matchup has changed/i);
+  assert.equal(app.errors.length, 1);
+  assert.equal(documents.get(legacyKey), legacy);
+  const legacyBody = container.children[1].children[1];
+  await legacyBody.children.find((child) => child.classList.contains("season-choice")).click();
+  assert.equal(documents.get(legacyKey).votes.x, "a");
+  assert.equal(documents.get(bracketKey), afterVote);
+  subscribers.get(bracketKey)(snapshot(bracketKey));
+  const second = SeasonCore.currentBracketMatch(afterVote);
+  const secondTitle = afterVote.candidates[second.first].title;
+  await bracketBody.children.find((child) => child.classList.contains("season-choice") && child.textContent.startsWith(secondTitle)).click();
+  app.context.currentUser.email = "y";
+  subscribers.get(bracketKey)(snapshot(bracketKey));
+  await bracketBody.children.find((child) => child.classList.contains("season-choice") && child.textContent.startsWith(secondTitle)).click();
+  app.context.currentUser.email = "x";
+  subscribers.get(bracketKey)(snapshot(bracketKey));
+  const final = SeasonCore.currentBracketMatch(documents.get(bracketKey));
+  const finalTitle = afterVote.candidates[final.first].title;
+  await bracketBody.children.find((child) => child.classList.contains("season-choice") && child.textContent.startsWith(finalTitle)).click();
+  app.context.currentUser.email = "y";
+  subscribers.get(bracketKey)(snapshot(bracketKey));
+  await bracketBody.children.find((child) => child.classList.contains("season-choice") && child.textContent.startsWith(finalTitle)).click();
+  assert.equal(documents.get(bracketKey).complete, true);
+  assert.ok(bracketBody.children.some((child) => child.textContent.includes(`Framey: ${finalTitle}`)));
+  app.context.showCustomConfirm = async () => true;
+  await bracketBody.children.find((child) => child.classList.contains("season-reset-bracket")).click();
+  assert.equal(documents.get(bracketKey).complete, false);
+  assert.equal(documents.get(legacyKey).votes.x, "a");
+});
+
+test("reset requires confirmation and rejects votes from before a reset", async () => {
+  const albums = [rated("a", "Alpha", 9), { ...rated("b", "Beta", 8), monthKey: "2025-12" }];
+  const { db, documents, subscribers, snapshot } = mockDatabase();
+  const key = "2025-11_2025-11_albums_bracket";
+  const app = createFrameys(albums, false, db);
+  const container = new Node();
+  app.makeBracketGame("albums", container);
+  const body = container.children[0].children[1];
+  await drawButton(body).click();
+  const original = documents.get(key);
+  const staleVote = body.children.filter((child) => child.classList.contains("season-choice"))[1];
+  await body.children.find((child) => child.classList.contains("season-choice")).click();
+  const voted = documents.get(key);
+  app.context.currentUser.email = "y";
+  subscribers.get(key)(snapshot(key));
+  let prompt;
+  app.context.showCustomConfirm = async (message) => { prompt = message; return false; };
+  await body.children.find((child) => child.classList.contains("season-reset-bracket")).click();
+  assert.equal(documents.get(key), voted);
+  assert.match(prompt, /clears all votes.*progress/);
+  app.context.showCustomConfirm = async () => true;
+  await body.children.find((child) => child.classList.contains("season-reset-bracket")).click();
+  const reset = documents.get(key);
+  assert.deepEqual(reset.matches, original.matches);
+  assert.equal(reset.resetVersion, 1);
+  assert.equal(reset.revision, 2);
+  app.context.currentUser.email = "x";
+  await staleVote.click();
+  assert.equal(documents.get(key), reset);
+  assert.match(app.nodes.get("seasonStatus").textContent, /matchup has changed/i);
+  app.context.currentUser.email = "outsider";
+  subscribers.get(key)(snapshot(key));
+  assert.equal(body.children.find((child) => child.classList.contains("season-reset-bracket")).disabled, true);
+});
+
+test("a reset does not erase a vote received during confirmation", async () => {
+  const albums = [rated("a", "Alpha", 9), { ...rated("b", "Beta", 8), monthKey: "2025-12" }];
+  const { db, documents, subscribers, snapshot } = mockDatabase();
+  const key = "2025-11_2025-11_albums_bracket";
+  const app = createFrameys(albums, false, db);
+  const container = new Node();
+  app.makeBracketGame("albums", container);
+  const body = container.children[0].children[1];
+  await drawButton(body).click();
+  let confirm;
+  app.context.showCustomConfirm = () => new Promise((resolve) => { confirm = resolve; });
+  const resetPromise = body.children.find((child) => child.classList.contains("season-reset-bracket")).click();
+  const game = documents.get(key);
+  const match = SeasonCore.currentBracketMatch(game);
+  const updated = SeasonCore.castBracketVote(game, "y", game.candidates[match.first].id);
+  documents.set(key, updated);
+  subscribers.get(key)(snapshot(key));
+  confirm(true);
+  await resetPromise;
+  assert.equal(documents.get(key), updated);
+  assert.match(app.nodes.get("seasonStatus").textContent, /bracket has changed/i);
+});
+
+test("only moderators can reset, including moderators outside the voter list", async () => {
+  const albums = [rated("a", "Alpha", 9), { ...rated("b", "Beta", 8), monthKey: "2025-12" }];
+  const { db, documents, subscribers, snapshot } = mockDatabase();
+  const key = "2025-11_2025-11_albums_bracket";
+  const app = createFrameys(albums, false, db);
+  const container = new Node();
+  app.makeBracketGame("albums", container);
+  const body = container.children[0].children[1];
+  await drawButton(body).click();
+  app.moderators.delete("y");
+  app.context.currentUser.email = "y";
+  subscribers.get(key)(snapshot(key));
+  assert.equal(body.children.find((child) => child.classList.contains("season-reset-bracket")).disabled, true);
+  assert.equal(body.children.find((child) => child.classList.contains("season-choice")).disabled, false);
+  app.context.currentUser.email = "moderator";
+  subscribers.get(key)(snapshot(key));
+  assert.equal(body.children.find((child) => child.classList.contains("season-reset-bracket")).disabled, false);
+  app.context.showCustomConfirm = async () => true;
+  await body.children.find((child) => child.classList.contains("season-reset-bracket")).click();
+  assert.equal(documents.get(key).resetVersion, 1);
+});
+
+test("moderator permission is rechecked after reset confirmation", async () => {
+  const albums = [rated("a", "Alpha", 9), { ...rated("b", "Beta", 8), monthKey: "2025-12" }];
+  const { db, documents } = mockDatabase();
+  const key = "2025-11_2025-11_albums_bracket";
+  const app = createFrameys(albums, false, db);
+  const container = new Node();
+  app.makeBracketGame("albums", container);
+  const body = container.children[0].children[1];
+  await drawButton(body).click();
+  const original = documents.get(key);
+  let confirm;
+  app.context.showCustomConfirm = () => new Promise((resolve) => { confirm = resolve; });
+  const pending = body.children.find((child) => child.classList.contains("season-reset-bracket")).click();
+  app.moderators.delete("x");
+  confirm(true);
+  await pending;
+  assert.equal(documents.get(key), original);
+  assert.match(app.nodes.get("seasonStatus").textContent, /moderator permission has changed/i);
+});
+
+test("moderator controls refresh when the moderator list finishes loading", async () => {
+  const albums = [rated("a", "Alpha", 9), { ...rated("b", "Beta", 8), monthKey: "2025-12" }];
+  const { db } = mockDatabase();
+  const app = createFrameys(albums, false, db);
+  const container = new Node();
+  app.makeBracketGame("albums", container);
+  const body = container.children[0].children[1];
+  await drawButton(body).click();
+  app.context.currentUser.email = "new-moderator";
+  app.moderators.add("new-moderator");
+  app.context.document.dispatchEvent({ type: "musicframe:moderators-changed" });
+  assert.equal(body.children.find((child) => child.classList.contains("season-reset-bracket")).disabled, false);
+});
+
+test("previous brackets convert only after selection and confirmation", async () => {
+  const candidates = Array.from({ length: 10 }, (_, i) => rated(String(i), `Album ${i}`, 5));
+  const matches = [];
+  for (let round = 0; round < 4; round++) {
+    for (let position = 0; position < 16 / 2 ** (round + 1); position++) {
+      matches.push({ id: `${round}-${position}`, round, position, first: null, second: null,
+        winner: null, complete: false, bye: false, votes: {}, attempt: 1, tied: false });
+    }
+  }
+  let next = 0;
+  for (let position = 0; position < 8; position++) {
+    const match = matches[position];
+    match.first = next++;
+    if (position < 6) {
+      match.bye = true;
+      match.complete = true;
+      match.winner = match.first;
+      const parent = matches.find((item) => item.round === 1 && item.position === Math.floor(position / 2));
+      parent[position % 2 ? "second" : "first"] = match.first;
+    } else {
+      match.second = next++;
+    }
+  }
+  const previous = { format: "single-elimination-v1", candidates, voters: ["x", "y"], matches, complete: false };
+  const key = "2025-11_2025-11_albums_bracket";
+  const { db, documents, subscribers, snapshot } = mockDatabase([[key, previous]]);
+  const app = createFrameys(candidates, false, db);
+  const container = new Node();
+  app.makeBracketGame("albums", container);
+  const body = container.children[0].children[1];
+  assert.equal(documents.get(key), previous);
+  assert.ok(body.children.some((node) => node.textContent.includes("Previous bracket format")));
+  const firstBracket = body.children.find((node) => node.classList.contains("season-bracket"));
+  assert.ok(firstBracket.descendants().some((node) => node.textContent.includes("advances")));
+  let prompt;
+  app.context.showCustomConfirm = async (message) => { prompt = message; return false; };
+  await body.children.find((node) => node.classList.contains("season-reset-bracket")).click();
+  assert.equal(documents.get(key), previous);
+  let picker = body.children.find((node) => node.classList.contains("season-exclusion-picker"));
+  const confirmButton = () => picker.children.find((node) => node.textContent === "Confirm reset");
+  assert.equal(confirmButton().disabled, false);
+  subscribers.get(key)(snapshot(key));
+  picker = body.children.find((node) => node.classList.contains("season-exclusion-picker"));
+  assert.equal(picker.descendants().filter((node) => node.type === "checkbox").length, 0);
+  await confirmButton().click();
+  assert.equal(documents.get(key), previous);
+  assert.match(prompt, /new draw/);
+  app.context.showCustomConfirm = async () => true;
+  await confirmButton().click();
+  const updated = documents.get(key);
+  const firstRound = updated.matches.filter((match) => match.round === 0);
+  assert.equal(updated.format, "single-elimination-v4");
+  assert.equal(updated.roundExclusions.length, 0);
+  assert.equal(firstRound.length, 5);
+  assert.ok(firstRound.every((match) => !match.bye && match.first !== null && match.second !== null));
+  assert.deepEqual(updated.candidates, candidates);
+  assert.deepEqual(updated.voters, ["x", "y"]);
+  assert.equal(updated.resetVersion, 1);
+});
+
+test("a new odd bracket excludes one entry and asks again when a later round is odd", async () => {
+  const albums = Array.from({ length: 11 }, (_, i) =>
+    ({ ...rated(String(i), `Album ${i}`, 5), monthKey: `${2025 + Math.floor(i / 12)}-${String(i % 12 + 1).padStart(2, "0")}` }));
+  const { db, documents, subscribers, snapshot } = mockDatabase();
+  const app = createFrameys(albums, false, db);
+  const container = new Node();
+  app.makeBracketGame("albums", container);
+  const body = container.children[0].children[1];
+  const picker = body.children[1];
+  let button = drawButton(body);
+  assert.equal(button.disabled, true);
+  selectExclusions(picker, [0]);
+  const key = "2025-11_2025-11_albums_bracket";
+  subscribers.get(key)(snapshot(key));
+  const refreshedPicker = body.children[1];
+  assert.equal(refreshedPicker.descendants().filter((node) => node.type === "checkbox" && node.checked).length, 1);
+  const inputs = refreshedPicker.descendants().filter((node) => node.type === "checkbox");
+  button = drawButton(body);
+  assert.equal(button.disabled, false);
+  assert.ok(inputs.slice(1).every((input) => input.disabled));
+  await button.click();
+  const game = documents.get(key);
+  assert.equal(game.format, "single-elimination-v4");
+  assert.equal(game.roundExclusions.length, 1);
+  assert.ok(body.children.some((node) => node.classList.contains("season-excluded-entries")));
+  assert.ok(body.children.some((node) => node.textContent.includes("Match 1 of 8")));
+  for (let i = 0; i < 5; i++) {
+    const current = documents.get(key);
+    const match = SeasonCore.currentBracketMatch(current);
+    const winner = current.candidates[match.first].id;
+    let updated = SeasonCore.castBracketVote(current, "x", winner);
+    updated = SeasonCore.castBracketVote(updated, "y", winner);
+    documents.set(key, updated);
+    subscribers.get(key)(snapshot(key));
+  }
+  const awaiting = documents.get(key);
+  assert.equal(awaiting.pendingRound, 1);
+  assert.equal(awaiting.pendingEntrants.length, 5);
+  const roundPicker = body.children.find((node) => node.classList.contains("season-exclusion-picker"));
+  const roundInputs = selectExclusions(roundPicker, [0]);
+  assert.equal(roundInputs.length, 5);
+  await roundPicker.children.find((node) => node.textContent === "Eliminate entry").click();
+  const resumed = documents.get(key);
+  assert.equal(resumed.pendingRound, null);
+  assert.equal(resumed.roundExclusions.length, 2);
+  assert.equal(resumed.matches.filter((match) => match.round === 1 && match.first !== null && match.second !== null).length, 2);
+  assert.ok(body.children.some((node) => node.textContent.includes("Match 6 of 8")));
+  app.context.currentUser.email = "outsider";
+  subscribers.get(key)(snapshot(key));
+  assert.equal(body.children.find((node) => node.classList.contains("season-reset-bracket")).disabled, true);
+});
+
+test("conversion of an old bracket cannot erase a vote received during confirmation", async () => {
+  const albums = [rated("a", "Alpha", 9), rated("b", "Beta", 8), rated("c", "Charlie", 7)];
+  const key = "2025-11_2025-11_albums_bracket";
+  const previous = SeasonCore.createBracketGame(albums, ["x", "y"], () => 0);
+  const { db, documents, subscribers, snapshot } = mockDatabase([[key, previous]]);
+  const app = createFrameys(albums, false, db);
+  const container = new Node();
+  app.makeBracketGame("albums", container);
+  const body = container.children[0].children[1];
+  body.children.find((node) => node.classList.contains("season-reset-bracket")).click();
+  const picker = body.children.find((node) => node.classList.contains("season-exclusion-picker"));
+  selectExclusions(picker, [0]);
+  let confirm;
+  app.context.showCustomConfirm = () => new Promise((resolve) => { confirm = resolve; });
+  const pending = picker.children.find((node) => node.textContent === "Confirm reset").click();
+  const match = SeasonCore.currentBracketMatch(previous);
+  const updated = SeasonCore.castBracketVote(previous, "y", previous.candidates[match.first].id);
+  documents.set(key, updated);
+  subscribers.get(key)(snapshot(key));
+  confirm(true);
+  await pending;
+  assert.equal(documents.get(key), updated);
+  assert.match(app.nodes.get("seasonStatus").textContent, /bracket has changed/i);
+});
+
+test("a stale round exclusion cannot overwrite another participant's choice", async () => {
+  const albums = Array.from({ length: 6 }, (_, i) => rated(String(i), `Album ${i}`, 5));
+  let game = SeasonCore.createRoundBracketGame(albums, ["x"], [], () => 0);
+  while (game.pendingRound === null) {
+    const match = SeasonCore.currentBracketMatch(game);
+    game = SeasonCore.castBracketVote(game, "x", game.candidates[match.first].id);
+  }
+  const key = "2025-11_2025-11_albums_bracket";
+  const { db, documents, subscribers, snapshot } = mockDatabase([[key, game]]);
+  const app = createFrameys(albums, false, db);
+  const container = new Node();
+  app.makeBracketGame("albums", container);
+  const body = container.children[0].children[1];
+  const picker = body.children.find((node) => node.classList.contains("season-exclusion-picker"));
+  selectExclusions(picker, [0]);
+  const button = picker.children.find((node) => node.textContent === "Eliminate entry");
+  const updated = SeasonCore.excludeBracketEntrant(game, "x", game.candidates[game.pendingEntrants[1]].id);
+  documents.set(key, updated);
+  subscribers.get(key)(snapshot(key));
+  await button.click();
+  assert.equal(documents.get(key), updated);
+  assert.match(app.nodes.get("seasonStatus").textContent, /round has changed/i);
+});
+
+test("games unlock in order and relock if an earlier bracket is reset", async () => {
+  const candidates = [rated("a", "Alpha", 9), rated("b", "Beta", 8)];
+  const { db, documents, subscribers, snapshot } = mockDatabase();
+  const app = createFrameys(candidates, false, db);
+  app.setSeason({ start: "2025-11", end: "2025-11", voters: ["x"],
+    summary: { worstCandidates: candidates, favoriteCandidates: candidates, albumCandidates: candidates } });
+  const container = new Node();
+  app.makeGameFlow(container);
+  const nav = container.children[0];
+  const stages = container.children.slice(2, 5);
+  const controls = container.children[5];
+  assert.equal(stages[0].classList.contains("hidden"), false);
+  assert.equal(stages[1].classList.contains("hidden"), true);
+  assert.equal(nav.children[1].disabled, true);
+  assert.equal(nav.children[2].disabled, true);
+  await drawButton(stages[0].children[0].children[1]).click();
+  const worstKey = "2025-11_2025-11_worst_bracket";
+  const worst = documents.get(worstKey);
+  const match = SeasonCore.currentBracketMatch(worst);
+  documents.set(worstKey, SeasonCore.castBracketVote(worst, "x", worst.candidates[match.first].id));
+  subscribers.get(worstKey)(snapshot(worstKey));
+  assert.equal(nav.children[1].disabled, false);
+  assert.equal(nav.children[2].disabled, true);
+  controls.children[1].click();
+  assert.equal(stages[1].classList.contains("hidden"), false);
+  const favoriteDraw = drawButton(stages[1].children[0].children[1]);
+  documents.set(worstKey, worst);
+  subscribers.get(worstKey)(snapshot(worstKey));
+  assert.equal(stages[0].classList.contains("hidden"), false);
+  assert.equal(nav.children[1].disabled, true);
+  await favoriteDraw.click();
+  assert.equal(documents.has("2025-11_2025-11_favorites_bracket"), false);
+  assert.match(app.nodes.get("seasonStatus").textContent, /finish the previous games/i);
+});
+
+test("mirrored brackets draw connections only after destinations are known", async () => {
+  const candidates = Array.from({ length: 4 }, (_, i) => rated(String(i), `Album ${i}`, 5));
+  let game = SeasonCore.createRoundBracketGame(candidates, ["x"], [], () => 0);
+  const key = "2025-11_2025-11_albums_bracket";
+  const { db, documents, subscribers, snapshot } = mockDatabase([[key, game]]);
+  const app = createFrameys(candidates, false, db);
+  const container = new Node();
+  app.makeBracketGame("albums", container);
+  const body = container.children[0].children[1];
+  const layout = () => body.children.find((node) => node.classList.contains("season-bracket")).children[0];
+  assert.deepEqual(layout().children.slice(1).map((column) => column.className),
+    ["season-bracket-round season-bracket-left", "season-bracket-round season-bracket-final",
+      "season-bracket-round season-bracket-right"]);
+  assert.equal(layout().children[0].children.length, 0);
+  for (let i = 0; i < 2; i++) {
+    const match = SeasonCore.currentBracketMatch(game);
+    game = SeasonCore.castBracketVote(game, "x", candidates[match.first].id);
+  }
+  documents.set(key, game);
+  subscribers.get(key)(snapshot(key));
+  assert.equal(layout().children[0].children.length, 2);
+});
+
+test("a moderator starts a shared period that opens for signed-in participants", async () => {
+  const { db, documents, subscribers, snapshot } = mockDatabase();
+  const moderator = createFrameys([], false, db);
+  const participant = createFrameys([], false, db);
+  participant.context.currentUser.email = "y";
+  participant.context.auth.currentUser.email = "y";
+  moderator.context.auth.callback();
+  participant.context.auth.callback();
+  moderator.nodes.get("startSharedFrameysBtn").click();
+  assert.equal(moderator.nodes.get("seasonContent").classList.contains("hidden"), true);
+  assert.equal(moderator.nodes.get("seasonSubmit").textContent, "Start for everyone");
+  moderator.context.document.getElementById("seasonStart").value = "2025-11";
+  moderator.context.document.getElementById("seasonEnd").value = "2026-10";
+  await moderator.nodes.get("seasonForm").handlers.submit({ preventDefault() {} });
+  await new Promise(setImmediate);
+  assert.equal(documents.get("frameySession").start, "2025-11");
+  assert.equal(participant.nodes.get("seasonStart").value, "2025-11");
+  assert.equal(participant.nodes.get("seasonEnd").value, "2026-10");
+  assert.equal(participant.nodes.get("seasonPage").classList.contains("hidden"), false);
+  assert.equal(participant.nodes.get("seasonPeriod").classList.contains("hidden"), true);
+  assert.equal(participant.nodes.get("seasonContent").classList.contains("hidden"), false);
+  const lateParticipant = createFrameys([], false, db);
+  lateParticipant.context.currentUser.email = "late";
+  lateParticipant.context.auth.currentUser.email = "late";
+  lateParticipant.context.auth.callback();
+  await new Promise(setImmediate);
+  assert.equal(lateParticipant.nodes.get("seasonStart").value, "2025-11");
+  assert.equal(lateParticipant.nodes.get("seasonContent").classList.contains("hidden"), false);
+  participant.nodes.get("seasonClose").click();
+  subscribers.get("frameySession")(snapshot("frameySession"));
+  assert.equal(participant.nodes.get("seasonPage").classList.contains("hidden"), true);
+  const saved = documents.get("frameySession");
+  const pending = { ...saved, id: "another-session" };
+  subscribers.get("frameySession")({ exists: true, data: () => pending, metadata: { hasPendingWrites: true } });
+  assert.equal(participant.nodes.get("seasonPage").classList.contains("hidden"), true);
+  moderator.context.currentUser.email = "outsider";
+  moderator.nodes.get("startSharedFrameysBtn").click();
+  assert.equal(documents.get("frameySession"), saved);
+  assert.match(moderator.nodes.get("seasonStatus").textContent, /only moderators/i);
+});
+
+test("the period selector opens separately without loading a season automatically", () => {
+  const app = createFrameys([]);
+  app.nodes.get("seasonToggle").click();
+  assert.equal(app.nodes.get("seasonPeriod").classList.contains("hidden"), false);
+  assert.equal(app.nodes.get("seasonContent").classList.contains("hidden"), true);
+  assert.equal(app.nodes.get("seasonSubmit").textContent, "Show season");
+  assert.equal(app.nodes.get("seasonStatus").textContent, "");
+});

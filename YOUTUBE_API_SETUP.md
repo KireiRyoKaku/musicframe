@@ -96,6 +96,22 @@ Your app now uses YouTube Music API to automatically search for albums and fetch
   - Quota exceeded (unlikely for small use)
   - Key restrictions too strict
 
+### Season duration lookup returns 403
+- The season page shows the reason returned by YouTube, when available. A 403
+  alone does not distinguish a private playlist from a quota or configuration
+  problem.
+- In Google Cloud Console, select the project that owns the YouTube API key in
+  `script.js`. Check **APIs & Services → Quotas** for YouTube Data API v3
+  usage and verify the API is enabled.
+- Under **APIs & Services → Credentials**, check the key's application and API
+  restrictions. If HTTP referrer restrictions are enabled, include the exact
+  site origin and port in use, such as `http://localhost:8000/*` or
+  `http://127.0.0.1:8000/*`. These are different origins. Do not remove
+  restrictions just to bypass the error.
+- Private or unavailable playlists without supplied or previously saved
+  durations are excluded. After correcting configuration or waiting for quota,
+  select **Show season** on the season page to retry.
+
 ### "No results found"
 - The search query didn't match anything
 - Try different wording (artist name variations, album title spelling)

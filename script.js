@@ -81,7 +81,12 @@ try {
   });
 
   // Load moderators from Firestore
-  loadModerators();
+  loadModerators().then(() => {
+    if (currentUser) {
+      showMainContent({ loadData: false });
+      document.dispatchEvent(new Event("musicframe:moderators-changed"));
+    }
+  });
 } catch (error) {
   console.error("Firebase initialization error:", error);
 }
@@ -676,6 +681,7 @@ function showMainContent(options = {}) {
     if (moderatorActions) moderatorActions.classList.add("hidden");
   }
 
+  document.dispatchEvent(new Event("musicframe:user-changed"));
   console.log("Main content should now be visible");
 
   // Initialize the main app
@@ -4593,6 +4599,7 @@ function addRatingIndicator(
   typeOrRating,
   participant,
   hasNote = false,
+  additionalNumericRating = null,
 ) {
   const ratingDiv = document.createElement("div");
   ratingDiv.className = "track-rating";
@@ -4668,15 +4675,16 @@ function addRatingIndicator(
     ratingDiv.appendChild(emoji);
   }
 
-  // Add numeric rating if it's a number
-  if (!isOldStyle && typeOrRating !== null && typeOrRating !== undefined) {
+  // Add numeric rating if present, including alongside an emoji
+  const numericRating = isOldStyle ? additionalNumericRating : typeOrRating;
+  if (numericRating !== null && numericRating !== undefined) {
     const ratingSpan = document.createElement("span");
     ratingSpan.className = "track-rating-number";
-    ratingSpan.textContent = typeOrRating;
+    ratingSpan.textContent = numericRating;
     // Color based on rating value
-    if (typeOrRating >= 8) {
+    if (numericRating >= 8) {
       ratingSpan.style.color = "#22c55e"; // Green for high ratings
-    } else if (typeOrRating >= 5) {
+    } else if (numericRating >= 5) {
       ratingSpan.style.color = "#fbbf24"; // Yellow for mid ratings
     } else {
       ratingSpan.style.color = "#ef4444"; // Red for low ratings

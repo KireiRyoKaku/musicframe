@@ -11,6 +11,7 @@ A collaborative music review website with Google authentication and cloud-based 
 - **YouTube Music Integration**: Automatically search and add albums with cover art
 - **User Restrictions**: Only approved users can sign in (configurable)
 - **Monthly Navigation**: Browse through different months with arrow buttons
+- **Season Statistics and Frameys**: Compare albums and tracks over an editable month range and play shared voting games
 - **Avatar Display**: See profile pictures of all participants
 - **Album Grid**: Display album covers with titles and artists, clickable to YouTube Music
 - **One Album Per User**: Each participant can add one album per month
@@ -103,6 +104,20 @@ service cloud.firestore {
       allow update: if true;
       allow delete: if true;
     }
+    match /frameyGames/{gameId} {
+      allow read: if true;
+      allow create, update: if true;
+    }
+    match /config/moderators {
+      allow read: if request.auth != null;
+    }
+    match /config/frameySession {
+      allow read: if request.auth != null;
+      allow create, update: if request.auth != null
+        && request.auth.token.email_verified == true
+        && request.auth.token.email in
+          get(/databases/$(database)/documents/config/moderators).data.emails;
+    }
   }
 }
 ```
@@ -125,6 +140,99 @@ npx http-server -p 8000
 Then open: http://localhost:8000
 
 ## How It Works
+
+### Season statistics and Frameys
+
+Open **Season statistics & Frameys** and choose inclusive start and end months.
+The highlights can be explored by swiping or scrolling horizontally,
+using the navigation buttons, or focusing the highlights and using arrow keys.
+After the season facts, the Frameys open with slides for the most mediocre,
+lowest-rated and highest-rated albums.
+Each award presents its contenders alphabetically without scores. Select
+**Reveal winner** for an in-place animation, followed by the full results.
+The animation highlights one winner before the results reveal any ties. Rankings use the
+top three distinct means, or distances from 5 for the most mediocre award, and
+include all tied albums, so there may be more than three contenders.
+The results show each participant's avatar and visible album rating alongside
+the average; participant names are available on hover. Reduced motion skips
+the animation and shows the results immediately.
+When tracks tie as most influential, all tied tracks are shown in the highlight.
+The album-count and listening-time highlights show a collage of season covers;
+albums without available artwork use a placeholder.
+The genre word cloud uses the supplied album genres included with the app.
+Larger words represent genres appearing on more season albums; an album can
+count for multiple genres. Albums without a matching supplied entry are
+excluded. Genres are not looked up online.
+Hover, focus or tap a genre to see its albums and covers; use arrow keys to
+scroll a long tooltip and Escape to close it.
+Choose a period on the season selection screen; the default is November 2025
+through December 2026. December is labeled
+as a classic month but uses the same rules as other months. Album statistics
+use the mean of available 0–10 album ratings. The most mediocre album is the
+one closest to 5. Most influential tracks counts each person once per track if they gave a
+favorite, least-favorite, liked or disliked reaction, or a visible numeric
+rating. Ties are displayed. Reactions are always visible; numeric ratings
+from current or future months are included only when visible to everyone.
+Past-month numeric ratings are included. Each influential track shows participant
+avatars with their visible ratings and a breakdown by type; a person can have
+both a reaction and a numeric score.
+
+Listening time is an estimate based on one play of each album, not actual play
+tracking. Some supplied album durations are approximate, so the combined
+total is not a guaranteed minimum.
+The shortest and longest albums are selected from albums with known durations;
+ties are shown, and available album covers appear alongside results.
+Albums are matched by artist and title (including known uploader aliases), or
+by title alone when the artist is unavailable. These figures are included with
+the app, not written to Firestore. Previously saved manual totals remain in
+Firestore and are used for albums without a supplied figure.
+
+For albums without supplied or manually saved durations, the app automatically
+sums YouTube video durations from the full playlist. If an album has no
+playlist link, it uses its stored track video IDs instead. A duration is
+included only when all videos in that list are available. Select **Show season**
+to retry the lookup; the page reports coverage. YouTube
+durations and tracklists may not exactly match the album; incomplete or
+unavailable tracklists are excluded. YouTube API quota and restrictions apply;
+automatic lookups use quota each time a season is opened.
+
+The album game includes the highest average-rated album from each month,
+including ties. The other games include tracks marked favorite and least
+favorite, respectively. Drawing a bracket freezes its candidates and the
+currently recorded, non-left participants in the selected months. Candidates
+are randomly drawn into a single-elimination bracket. Whenever a round has an
+odd number of entries, an eligible participant chooses one to eliminate before
+the remaining entries are paired. For example, 11 entries become 10, whose
+five winners become four after another exclusion. There are no byes.
+Each voter chooses one of two entries in
+the current matchup; all
+voters must vote to advance, and ties require everyone to vote again. The final
+winner receives the Framey. Brackets and votes are shared through Firestore and
+are keyed by month range and category. Games appear one at a time: least-favorite
+song, favorite song, then album of the season. Each bracket unlocks when all
+previous brackets have a winner; resetting an earlier one locks later games
+until it is finished again. They do not automatically change when
+later ratings or participants change. Existing games remain available
+separately in their original format. A moderator can reset an individual
+bracket after confirmation; this clears its votes and progress while preserving
+the first-round draw, first-round exclusion and voter list; later exclusions
+are cleared. To convert a bracket created with older rules, select an entry
+to eliminate if necessary and confirm its reset. The conversion clears votes,
+preserves the candidate and voter lists, and creates a new draw. Excluded
+entries and their rounds remain visible in the game.
+The mirrored bracket connects matchups only after their destinations are known.
+
+Moderators can choose **Start Frameys for everyone**, select a period, and
+open it for all signed-in participants. The latest shared period is also opened
+when someone signs in later; closing it does not restart it until the moderator
+starts another session. This uses `config/frameySession` and requires the
+Firestore rule above and an existing `config/moderators` document with an
+`emails` array. Existing deployments must publish the rule.
+
+The example Firestore rules above are intentionally open, including for shared
+games: client-side voter and moderator checks are not a security boundary. Existing
+deployments must add a `frameyGames` rule that enforces moderator-only resets.
+Restrict rules and use Firebase Authentication for production.
 
 ### Adding Albums
 

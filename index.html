@@ -4,7 +4,7 @@
     <meta charset="UTF-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1.0" />
     <title>Musicframe - Monthly Music Reviews</title>
-    <link rel="stylesheet" href="styles.css?v=37" />
+    <link rel="stylesheet" href="styles.css?v=63" />
 
     <!-- Firebase SDK -->
     <script src="https://www.gstatic.com/firebasejs/10.7.1/firebase-app-compat.js"></script>
@@ -138,6 +138,59 @@
           </div>
         </header>
 
+        <div class="season-navigation">
+          <button type="button" class="join-discussion-btn" id="seasonToggle">Season statistics &amp; Frameys</button>
+        </div>
+        <section id="seasonPage" class="season-page hidden" aria-label="Season statistics">
+          <div class="season-heading">
+            <div><p class="season-eyebrow">MUSICFRAME AWARDS</p><h2>Season statistics</h2></div>
+            <button type="button" class="season-secondary" id="seasonClose">Back to month</button>
+          </div>
+          <div id="seasonPeriod" class="season-period">
+            <h3>Choose the season</h3>
+            <p id="seasonPeriodDescription" class="season-note">Select the months to include in the statistics and Framey games.</p>
+            <form id="seasonForm" class="season-filters">
+              <label>From <input type="month" id="seasonStart" value="2025-11" required /></label>
+              <label>Through <input type="month" id="seasonEnd" value="2026-12" required /></label>
+              <button id="seasonSubmit" class="join-discussion-btn" type="submit">Show season</button>
+            </form>
+          </div>
+          <p id="seasonStatus" class="season-note" role="status"></p>
+          <div id="seasonContent" class="hidden">
+            <button type="button" class="season-secondary" id="seasonChangePeriod">Change period</button>
+            <section class="season-highlights" aria-label="Season highlights" aria-roledescription="carousel">
+              <div class="season-highlights-header">
+                <p class="season-eyebrow">SEASON HIGHLIGHTS</p>
+                <span id="seasonHighlightPosition" aria-live="polite"></span>
+              </div>
+              <div id="seasonHighlights" class="season-highlights-track" tabindex="0" aria-label="Season highlights. Scroll or use the arrow keys to navigate."></div>
+              <div class="season-highlights-controls">
+                <button type="button" class="season-secondary" id="seasonHighlightPrevious" aria-controls="seasonHighlights">← Previous</button>
+                <div class="season-highlights-dots" aria-label="Choose a season statistic">
+                  <button type="button" class="season-highlight-dot" aria-label="Albums in the season" aria-controls="seasonHighlights"></button>
+                  <button type="button" class="season-highlight-dot" aria-label="Listening time" aria-controls="seasonHighlights"></button>
+                  <button type="button" class="season-highlight-dot" aria-label="Genres heard" aria-controls="seasonHighlights"></button>
+                  <button type="button" class="season-highlight-dot" aria-label="Shortest album" aria-controls="seasonHighlights"></button>
+                  <button type="button" class="season-highlight-dot" aria-label="Longest album" aria-controls="seasonHighlights"></button>
+                  <button type="button" class="season-highlight-dot" aria-label="Most influential tracks" aria-controls="seasonHighlights"></button>
+                  <button type="button" class="season-highlight-dot" aria-label="The Frameys" aria-controls="seasonHighlights"></button>
+                  <button type="button" class="season-highlight-dot" aria-label="Most mediocre album" aria-controls="seasonHighlights"></button>
+                  <button type="button" class="season-highlight-dot" aria-label="Lowest rated album" aria-controls="seasonHighlights"></button>
+                  <button type="button" class="season-highlight-dot" aria-label="Highest rated album" aria-controls="seasonHighlights"></button>
+                </div>
+                <button type="button" class="season-secondary" id="seasonHighlightNext" aria-controls="seasonHighlights">Next →</button>
+              </div>
+              <p class="season-note">Swipe, scroll horizontally, or use the arrows to explore.</p>
+            </section>
+            <div id="seasonGenreTooltip" class="season-genre-tooltip hidden" role="tooltip"></div>
+            <div class="season-panel">
+              <h3>Framey games</h3>
+              <p class="season-note">Monthly highest-rated albums (including ties), favorite tracks and least-favorite tracks compete in separate single-elimination brackets. When a round has an odd number of entries, an eligible participant chooses one to eliminate; everyone else plays. Vote on one matchup at a time; ties trigger a new vote. Drawing freezes the candidates and voters.</p>
+              <div id="seasonGames" class="season-games"></div>
+            </div>
+          </div>
+        </section>
+
         <!-- Moderator Actions -->
         <div
           id="moderatorActions"
@@ -151,6 +204,7 @@
             padding-right: 20px;
           "
         >
+          <button id="startSharedFrameysBtn" class="join-discussion-btn" type="button">Start Frameys for everyone</button>
           <button
             id="migrateTracksBtn"
             class="join-discussion-btn"
@@ -898,6 +952,9 @@
       ▲
     </button>
 
-    <script src="script.js?v=5"></script>
+    <script src="script.js?v=7"></script>
+    <script src="season-core.js?v=20"></script>
+    <script src="season-durations.js?v=6"></script>
+    <script src="season.js?v=36"></script>
   </body>
 </html>
