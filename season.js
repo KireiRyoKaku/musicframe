@@ -595,7 +595,8 @@
     function control(candidate) {
       const album = active.albums.find((item) => item.id === candidate.albumId);
       const track = album?.tracks?.find((item) => `${album.id}:${item.position}-${item.title}` === candidate.id);
-      const link = track?.linkUrl || track?.url || candidate.linkUrl || candidate.url || "";
+      const rawLink = track?.linkUrl || track?.url || candidate.linkUrl || candidate.url;
+      const link = typeof rawLink === "string" ? rawLink.trim() : "";
       const storedId = track?.videoId || candidate.videoId || "";
       const videoId = typeof storedId === "string" && /^[a-zA-Z0-9_-]{11}$/.test(storedId)
         ? storedId : extractYouTubeVideoId(link);
