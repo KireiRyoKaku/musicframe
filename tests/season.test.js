@@ -1,7 +1,7 @@
 const test = require("node:test");
 const assert = require("node:assert/strict");
 const {
-  summarize, rankAlbumScores, parseDuration, fetchYouTubeDurations, castVote, validMonth,
+  summarize, rankAlbumScores, monthlyPlacementStats, monthlyPlacementLeaders, parseDuration, fetchYouTubeDurations, castVote, validMonth,
   createBracketGame, createSelectedBracketGame, bracketSize, currentBracketMatch, castBracketVote,
   createRoundBracketGame, excludeBracketEntrant, resetBracketGame, resetSelectedBracketGame, resetRoundBracketGame,
 } = require("../season-core");
@@ -19,6 +19,61 @@ test("ranks the top three distinct album scores with all ties", () => {
   assert.deepEqual(ids(rankAlbumScores(albums, (album) => Math.abs(album.mean - 5), true)), [["a"], ["b", "c"], ["d"]]);
   assert.deepEqual(ids(rankAlbumScores(albums.slice(0, 1), (album) => album.mean)), [["a"]]);
   assert.deepEqual(rankAlbumScores([], (album) => album.mean), []);
+});
+
+test("counts shared monthly placements and keeps unfinished months private", () => {
+  const album = (id, monthKey, addedBy, rating, extra = {}) => ({
+    id, monthKey, addedBy, addedByName: addedBy.toUpperCase(), albumRatings: { voter: rating }, ...extra,
+  });
+  const albums = [
+    album("1", "2025-11", "a", 10), album("2", "2025-11", "b", 10),
+    album("3", "2025-11", "a", 8), album("4", "2025-11", "b", 6),
+    album("5", "2025-12", "a", 9), album("6", "2025-12", "b", 7), album("7", "2025-12", "a", 5),
+    album("8", "2026-12", "b", 9, { votingEnded: true, albumRatingsVisible: { voter: true } }),
+    album("9", "2026-12", "a", 7, { votingEnded: true, albumRatingsVisible: { voter: true } }),
+    album("10", "2026-12", "b", 5, { votingEnded: true, albumRatingsVisible: { voter: true } }),
+    album("11", "2027-01", "a", 10, { albumRatingsVisible: { voter: true } }),
+  ];
+  const leaders = monthlyPlacementLeaders(albums, [], "2026-12");
+  assert.deepEqual(leaders.map((group) => group.map(({ name, count }) => [name, count])),
+    [[["A", 2], ["B", 2]], [["A", 2]], [["B", 2]]]);
+  assert.deepEqual(monthlyPlacementStats(albums, [], "2026-12").candidates.map(({ name, placements }) => [name, placements]),
+    [["A", [2, 2, 1]], ["B", [2, 1, 2]]]);
+  albums[8].votingEnded = false;
+  const unfinished = monthlyPlacementLeaders(albums, [], "2026-12");
+  assert.deepEqual(unfinished.map((group) => group.map(({ name, count }) => [name, count])),
+    [[["A", 2]], [["A", 1], ["B", 1]], [["A", 1], ["B", 1]]]);
+});
+
+test("ranks all albums even when attribution is missing and accepts fully revealed current months", () => {
+  const albums = [
+    { id: "a", monthKey: "2026-12", albumRatings: { voter: 10 }, albumRatingsVisible: { voter: true } },
+    { id: "b", monthKey: "2026-12", addedBy: "b", addedByName: "Backup",
+      albumRatings: { voter: 8 }, albumRatingsVisible: { voter: true } },
+  ];
+  const participants = [{ monthKey: "2026-12", email: "voter" }, { monthKey: "2026-12", email: "b", name: "Bee", left: true }];
+  const leaders = monthlyPlacementLeaders(albums, participants, "2026-12");
+  assert.deepEqual(leaders.map((group) => group.map(({ name, count }) => [name, count])), [[], [["Backup", 1]], []]);
+  albums[0].albumRatingsVisible.voter = false;
+  assert.deepEqual(monthlyPlacementLeaders(albums, participants, "2026-12"), [[], [], []]);
+});
+
+test("placement candidates use eligible participants and their available avatars", () => {
+  const albums = [
+    { id: "b", monthKey: "2025-12", addedBy: "b", addedByName: "Bob", albumRatings: { voter: 9 } },
+    { id: "a", monthKey: "2025-11", addedBy: "a", addedByName: "Alice", albumRatings: { voter: 9 } },
+    { id: "hidden", monthKey: "2026-12", addedBy: "secret", albumRatings: { voter: 10 }, albumRatingsVisible: { voter: true } },
+  ];
+  const participants = [
+    { monthKey: "2025-12", email: "a", name: "Alice Updated" },
+    { monthKey: "2025-11", email: "a", name: "Alice", picture: "avatar" },
+    { monthKey: "2025-11", email: "c", name: "Carol" },
+    { monthKey: "2026-12", email: "secret", name: "Hidden" },
+  ];
+  const { candidates, leaders } = monthlyPlacementStats(albums, participants, "2026-12");
+  assert.deepEqual(candidates.map(({ email, name, picture, placements }) => [email, name, picture, placements]),
+    [["a", "Alice Updated", "avatar", [1, 0, 0]], ["b", "Bob", "", [1, 0, 0]], ["c", "Carol", "", [0, 0, 0]]]);
+  assert.deepEqual(leaders[0].map((person) => person.name), ["Alice Updated", "Bob"]);
 });
 
 test("selected brackets require exactly the entries needed for a power-of-two field", () => {

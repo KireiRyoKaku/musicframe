@@ -35,6 +35,74 @@
       .map(([, group]) => group);
   }
 
+  function monthlyPlacementStats(albums, participants, currentMonth) {
+    const months = new Map();
+    for (const album of albums) {
+      if (!months.has(album.monthKey)) months.set(album.monthKey, []);
+      months.get(album.monthKey).push(album);
+    }
+    const counts = [new Map(), new Map(), new Map()];
+    const candidates = new Map();
+    for (const [month, monthAlbums] of [...months.entries()].sort(([a], [b]) => a.localeCompare(b))) {
+      const monthParticipants = participants.filter((participant) =>
+        participant.monthKey === month && !participant.left && participant.email);
+      const complete = monthAlbums.every((album) => album.votingEnded === true) ||
+        (monthParticipants.length > 0 && monthAlbums.every((album) =>
+          monthParticipants.every((participant) => album.albumRatingsVisible?.[participant.email] === true)));
+      if (month >= currentMonth && !complete) continue;
+      for (const participant of monthParticipants) {
+        const previous = candidates.get(participant.email);
+        if (!previous || month >= previous.monthKey) {
+          candidates.set(participant.email, {
+            email: participant.email, name: participant.name || previous?.name || "Unknown participant",
+            picture: participant.picture || previous?.picture || "", monthKey: month,
+          });
+        }
+      }
+      for (const album of monthAlbums) {
+        if (album.addedBy && !candidates.has(album.addedBy)) {
+          candidates.set(album.addedBy, {
+            email: album.addedBy, name: album.addedByName || "Unknown participant", picture: "", monthKey: month,
+          });
+        } else if (album.addedByName && candidates.get(album.addedBy)?.name === "Unknown participant") {
+          candidates.get(album.addedBy).name = album.addedByName;
+        }
+      }
+      const rated = monthAlbums.flatMap((album) => {
+        const values = ratingValues(album, currentMonth);
+        return values.length ? [{ album, mean: values.reduce((sum, value) => sum + value, 0) / values.length }] : [];
+      });
+      rankAlbumScores(rated, (item) => item.mean).forEach((group, rank) => {
+        for (const { album } of group) {
+          if (!album.addedBy) continue;
+          const previous = counts[rank].get(album.addedBy);
+          const participant = monthParticipants.find((person) => person.email === album.addedBy);
+          const entry = previous || { email: album.addedBy, name: participant?.name || album.addedByName || "Unknown participant", count: 0 };
+          entry.count++;
+          counts[rank].set(album.addedBy, entry);
+        }
+      });
+    }
+    const leaders = counts.map((group) => {
+      const entries = [...group.values()];
+      if (!entries.length) return [];
+      const max = Math.max(...entries.map((entry) => entry.count));
+      return entries.filter((entry) => entry.count === max)
+        .map((entry) => ({ ...entry, name: candidates.get(entry.email)?.name || entry.name }))
+        .sort((a, b) => a.name.localeCompare(b.name) || a.email.localeCompare(b.email));
+    });
+    return {
+      leaders,
+      candidates: [...candidates.values()]
+        .map((person) => ({ ...person, placements: counts.map((group) => group.get(person.email)?.count || 0) }))
+        .sort((a, b) => a.name.localeCompare(b.name) || a.email.localeCompare(b.email)),
+    };
+  }
+
+  function monthlyPlacementLeaders(albums, participants, currentMonth) {
+    return monthlyPlacementStats(albums, participants, currentMonth).leaders;
+  }
+
   function summarize(albums, currentMonth) {
     const rated = [];
     const tracks = [];
@@ -492,7 +560,7 @@
   }
 
   return {
-    validMonth, ratingValues, rankAlbumScores, summarize, parseDuration, fetchYouTubeDurations,
+    validMonth, ratingValues, rankAlbumScores, monthlyPlacementStats, monthlyPlacementLeaders, summarize, parseDuration, fetchYouTubeDurations,
     castVote, createBracketGame, createSelectedBracketGame, createRoundBracketGame, bracketSize,
     currentBracketMatch, castBracketVote, excludeBracketEntrant, resetBracketGame, resetSelectedBracketGame,
     resetRoundBracketGame,

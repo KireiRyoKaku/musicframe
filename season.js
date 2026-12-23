@@ -11,10 +11,11 @@
   let sharedListener = null;
   let sharedUser = null;
   let seenSharedStart = null;
+  let stopActiveTrack = null;
   const highlightTitles = [
     "Albums in the season", "Listening time", "Genres heard", "Shortest album", "Longest album",
     "Most influential tracks", "The Frameys",
-    "Most mediocre album", "Lowest rated album", "Highest rated album",
+    "Most mediocre album", "Lowest rated album", "Highest rated album", "Monthly placement leader",
   ];
 
   function element(tag, text, className) {
@@ -26,6 +27,7 @@
 
   function stopListeners() {
     hideGenreTooltip();
+    stopActiveTrack?.();
     if (season?.frameyTimers) season.frameyTimers.forEach(clearTimeout);
     listeners.forEach((unsubscribe) => unsubscribe());
     listeners = [];
@@ -77,12 +79,9 @@
 
   function albumCover(album, className) {
     const cover = element("div", undefined, className);
-    if (album?.coverUrl) {
-      const image = element("img");
-      image.src = album.coverUrl;
-      image.alt = "";
-      image.loading = "lazy";
-      image.addEventListener("error", () => image.remove());
+    const image = element("img");
+    image.alt = "";
+    if (loadAlbumCover(image, album, () => image.remove())) {
       cover.append(image);
     }
     return cover;
@@ -221,6 +220,7 @@
     const nominees = albumResults(contenders, albumFor, (album) => monthLabel(album.monthKey), "No rated albums yet.");
     const body = element("div", undefined, "season-framey-body");
     const slide = card(title, body, `${detail} Top three distinct scores; ties shown.`);
+    slide.classList.add("season-framey-award");
     if (!contenders.length) {
       body.append(nominees);
       return slide;
@@ -236,6 +236,12 @@
       );
       results.append(group);
     });
+    const selected = nominees.children[contenders.findIndex((album) => album.id === ranks[0][0].id)];
+    setupFrameyReveal(body, nominees, results, selected);
+    return slide;
+  }
+
+  function setupFrameyReveal(body, nominees, results, selected) {
     const button = element("button", "Reveal winner", "season-secondary season-framey-reveal-button");
     button.type = "button";
     const status = element("p", "", "season-note season-framey-status");
@@ -256,42 +262,148 @@
       }
 
       status.textContent = "Revealing the winner…";
-      const covers = [...nominees.children].map((row) => row.querySelector(".season-result-cover"));
-      const positions = covers.map((cover) => cover.getBoundingClientRect());
-      const selected = nominees.children[contenders.findIndex((album) => album.id === ranks[0][0].id)];
-      nominees.prepend(selected);
-      selected.classList.add("season-framey-selected");
-      nominees.classList.add("season-framey-revealing");
+      nominees.classList.add("season-framey-concealing");
       nominees.setAttribute("aria-hidden", "true");
-      covers.forEach((cover, index) => {
-        const target = cover.getBoundingClientRect();
-        if (typeof cover.animate === "function" && target.width && target.height) {
-          cover.animate([
-            { transform: `translate(${positions[index].left - target.left}px, ${positions[index].top - target.top}px) scale(${positions[index].width / target.width}, ${positions[index].height / target.height})` },
-            { transform: "translate(0, 0) scale(1, 1)" },
-          ], { duration: 2600, easing: "ease-in-out" });
+      season.frameyTimers.push(setTimeout(() => {
+        const rows = [...nominees.children];
+        for (let i = rows.length - 1; i > 0; i--) {
+          const j = Math.floor(Math.random() * (i + 1));
+          [rows[i], rows[j]] = [rows[j], rows[i]];
         }
-      });
-      const effects = element("div", undefined, "season-framey-effects");
-      effects.setAttribute("aria-hidden", "true");
-      for (let i = 0; i < 24; i++) {
-        const piece = element("span", undefined, "season-framey-confetti");
-        piece.style.setProperty("--x", `${(i * 37) % 100}%`);
-        piece.style.setProperty("--delay", `${(i % 5) * 0.08}s`);
-        piece.style.setProperty("--hue", String((i * 67) % 360));
-        effects.append(piece);
-      }
-      body.append(effects);
-      season.frameyTimers.push(setTimeout(() => {
-        nominees.classList.add("season-framey-unblur");
-        effects.classList.add("season-framey-celebrate");
-      }, 2600));
-      season.frameyTimers.push(setTimeout(() => {
-        effects.remove();
-        finish();
-      }, 4100));
+        nominees.append(...rows);
+        const covers = rows.map((row) => row.querySelector(".season-result-cover"));
+        const positions = covers.map((cover) => cover.getBoundingClientRect());
+        nominees.prepend(selected);
+        selected.classList.add("season-framey-selected");
+        nominees.classList.add("season-framey-revealing");
+        nominees.classList.remove("season-framey-concealing");
+        covers.forEach((cover, index) => {
+          const target = cover.getBoundingClientRect();
+          if (typeof cover.animate === "function" && target.width && target.height) {
+            cover.animate([
+              { transform: `translate(${positions[index].left - target.left}px, ${positions[index].top - target.top}px) scale(${positions[index].width / target.width}, ${positions[index].height / target.height})` },
+              { transform: "translate(0, 0) scale(1, 1)" },
+            ], { duration: 2600, easing: "ease-in-out" });
+          }
+        });
+        const effects = element("div", undefined, "season-framey-effects");
+        effects.setAttribute("aria-hidden", "true");
+        for (let i = 0; i < 24; i++) {
+          const piece = element("span", undefined, "season-framey-confetti");
+          piece.style.setProperty("--x", `${(i * 37) % 100}%`);
+          piece.style.setProperty("--delay", `${(i % 5) * 0.08}s`);
+          piece.style.setProperty("--hue", String((i * 67) % 360));
+          effects.append(piece);
+        }
+        body.append(effects);
+        season.frameyTimers.push(setTimeout(() => {
+          nominees.classList.add("season-framey-unblur");
+          effects.classList.add("season-framey-celebrate");
+        }, 2600));
+        season.frameyTimers.push(setTimeout(() => {
+          effects.remove();
+          finish();
+        }, 4100));
+      }, 400));
     });
     body.append(nominees, button, status, results);
+  }
+
+  function placementAvatar(person) {
+    const avatar = element("div", undefined, "season-result-cover season-placement-avatar");
+    avatar.setAttribute("aria-hidden", "true");
+    const fallback = () => {
+      avatar.replaceChildren(element("span", getAnimalEmojiForUser(person.email)));
+    };
+    if (person.picture) {
+      const image = element("img");
+      image.alt = "";
+      image.addEventListener("error", () => {
+        console.warn("Unable to load participant avatar:", person.name);
+        fallback();
+      });
+      image.src = person.picture;
+      avatar.append(image);
+    } else {
+      fallback();
+    }
+    return avatar;
+  }
+
+  function placementSlide(albums, participants) {
+    const { leaders, candidates } = SeasonCore.monthlyPlacementStats(albums, participants, getMonthKey(new Date()));
+    const body = element("div", undefined, "season-framey-body");
+    const slide = card("Monthly placement leader", body,
+      "Most albums in each monthly place. Tied scores share a place; unfinished current and future months are excluded.");
+    slide.classList.add("season-framey-award", "season-placement-award");
+    const nominees = element("div", undefined, "season-stat-results season-framey-contenders");
+    const participantsByEmail = new Map(candidates.map((person) => [person.email, person]));
+    for (const person of candidates) {
+      const row = element("div", undefined, "season-result");
+      const text = element("div");
+      text.append(element("p", person.name));
+      row.append(placementAvatar(person), text);
+      nominees.append(row);
+    }
+    const results = element("div", undefined, "season-placement-leaders");
+    results.classList.add("hidden");
+    leaders.forEach((people, index) => {
+      const group = element("section", undefined, "season-placement-group");
+      group.append(element("h4", `Most ${["1st", "2nd", "3rd"][index]} places`));
+      if (!people.length) {
+        group.append(element("p", "No qualifying albums yet.", "season-note"));
+      } else {
+        for (const person of people) {
+          const winner = element("div", undefined, "season-placement-person");
+          if (index === 0) {
+            const crown = element("span", "👑", "season-placement-crown");
+            crown.setAttribute("aria-label", "Winner");
+            winner.append(crown);
+          }
+          winner.append(placementAvatar(participantsByEmail.get(person.email) || person),
+            element("p", person.name, "season-placement-name"));
+          group.append(winner);
+        }
+        group.append(element("small", `${people[0].count} ${people[0].count === 1 ? "album" : "albums"}${people.length > 1 ? " each" : ""}`));
+      }
+      results.append(group);
+    });
+    if (candidates.length) {
+      const breakdown = element("section", undefined, "season-placement-breakdown");
+      const tableContainer = element("div", undefined, "season-placement-table-container");
+      const table = element("table", undefined, "season-placement-table");
+      table.setAttribute("aria-label", "Monthly placements by member");
+      const head = element("thead");
+      const headings = element("tr");
+      for (const label of ["Member", "1st", "2nd", "3rd"]) {
+        const heading = element("th", label);
+        heading.setAttribute("scope", "col");
+        headings.append(heading);
+      }
+      head.append(headings);
+      const rows = element("tbody");
+      for (const person of candidates) {
+        const row = element("tr");
+        const member = element("th");
+        member.setAttribute("scope", "row");
+        const identity = element("div", undefined, "season-placement-table-member");
+        identity.append(placementAvatar(person), element("span", person.name));
+        member.append(identity);
+        row.append(member, ...person.placements.map((count) => element("td", String(count))));
+        rows.append(row);
+      }
+      table.append(head, rows);
+      tableContainer.append(table);
+      breakdown.append(element("h4", "Placements by member"), tableContainer);
+      results.append(breakdown);
+    }
+    if (!leaders[0].length) {
+      results.classList.remove("hidden");
+      body.append(element("p", "No qualifying first-place albums yet.", "season-note"), results);
+      return slide;
+    }
+    const selected = nominees.children[candidates.findIndex((person) => person.email === leaders[0][0].email)];
+    setupFrameyReveal(body, nominees, results, selected);
     return slide;
   }
 
@@ -333,8 +445,12 @@
     const durations = SeasonDurations.summarize(albums, season.durations);
     const durationItems = (items) => items.map(({ album, seconds }) => ({ ...album, seconds }));
     const albumFor = (item) => albumsById.get(item.albumId || item.id);
-    const results = (items, describe, empty = "No ratings yet") => albumResults(items, albumFor, describe, empty);
     const durationDetail = (album) => `${formatDuration(album.seconds)} · ${monthLabel(album.monthKey)}`;
+    const durationResults = (items) => {
+      const results = albumResults(durationItems(items), albumFor, durationDetail, "No durations available");
+      results.classList.add("season-duration-results");
+      return results;
+    };
     const ratingDetail = (album) => `${album.mean.toFixed(2)}/10 · ${album.count} ratings · ${monthLabel(album.monthKey)}`;
     const mediocre = SeasonCore.rankAlbumScores(summary.rated, (album) => Math.abs(album.mean - 5), true);
     const lowest = SeasonCore.rankAlbumScores(summary.rated, (album) => album.mean, true);
@@ -403,6 +519,7 @@
         frameySlide("Most mediocre album", mediocre, albumFor, ratingDetail, ratingBreakdown, "Mean closest to 5/10."),
         frameySlide("Lowest rated album", lowest, albumFor, ratingDetail, ratingBreakdown, "Lowest mean of available album ratings."),
         frameySlide("Highest rated album", highest, albumFor, ratingDetail, ratingBreakdown, "Highest mean of available album ratings."),
+        placementSlide(albums, participants),
       ];
     }
     const highlights = [
@@ -411,8 +528,8 @@
         `One play each · ${durations.known} of ${albums.length} albums have durations · some supplied durations are approximate.`),
       card("Genres heard", genreSummary(genres),
         `${genres.known} of ${albums.length} albums have genres. Larger words appear on more albums.`),
-      card("Shortest album", results(durationItems(durations.shortest), durationDetail, "No durations available"), "Shortest known duration; ties shown."),
-      card("Longest album", results(durationItems(durations.longest), durationDetail, "No durations available"), "Longest known duration; ties shown."),
+      card("Shortest album", durationResults(durations.shortest), "Shortest known duration; ties shown."),
+      card("Longest album", durationResults(durations.longest), "Longest known duration; ties shown."),
       card("Most influential tracks", influential, "Tracks rated or reacted to by the most people; ties shown."),
       frameyOpening(season.start, season.end),
       ...season.frameySlides,
@@ -465,7 +582,75 @@
     }[type]];
   }
 
-  function exclusionPicker(candidates, allowed, selected, buttonText, submit, cancel) {
+  function makeTrackPlayer(active, box) {
+    const player = element("section", undefined, "season-track-player hidden");
+    player.setAttribute("aria-label", "Track player");
+    box.classList.add("season-game-with-player");
+    box.append(player);
+    const stop = () => {
+      player.replaceChildren();
+      player.classList.add("hidden");
+      if (stopActiveTrack === stop) stopActiveTrack = null;
+    };
+    function control(candidate) {
+      const album = active.albums.find((item) => item.id === candidate.albumId);
+      const track = album?.tracks?.find((item) => `${album.id}:${item.position}-${item.title}` === candidate.id);
+      const link = track?.linkUrl || track?.url || candidate.linkUrl || candidate.url || "";
+      const storedId = track?.videoId || candidate.videoId || "";
+      const videoId = typeof storedId === "string" && /^[a-zA-Z0-9_-]{11}$/.test(storedId)
+        ? storedId : extractYouTubeVideoId(link);
+      if (videoId) {
+        const button = element("button", "▶ Play", "season-secondary season-track-play");
+        button.type = "button";
+        button.setAttribute("aria-label", `Play ${name(candidate)}`);
+        button.addEventListener("click", () => {
+          stopActiveTrack?.();
+          const heading = element("p", `Now playing: ${name(candidate)}`);
+          const close = element("button", "Close player", "season-secondary");
+          close.type = "button";
+          close.addEventListener("click", stop);
+          const iframe = element("iframe");
+          iframe.src = `https://www.youtube.com/embed/${videoId}?autoplay=1&playsinline=1&rel=0`;
+          iframe.title = `YouTube player: ${name(candidate)}`;
+          iframe.setAttribute("allow", "autoplay; encrypted-media; picture-in-picture");
+          iframe.setAttribute("allowfullscreen", "");
+          const open = element("a", "Open on YouTube", "season-track-external");
+          open.href = `https://www.youtube.com/watch?v=${videoId}`;
+          open.target = "_blank";
+          open.rel = "noopener noreferrer";
+          player.replaceChildren(heading, close, iframe, open);
+          player.classList.remove("hidden");
+          stopActiveTrack = stop;
+          player.scrollIntoView({ behavior: "smooth", block: "nearest" });
+        });
+        return button;
+      }
+      if (link) {
+        try {
+          const url = new URL(link);
+          if (url.protocol === "https:" || url.protocol === "http:") {
+            const open = element("a", "Listen ↗", "season-secondary season-track-play");
+            open.href = url.href;
+            open.target = "_blank";
+            open.rel = "noopener noreferrer";
+            open.setAttribute("aria-label", `Listen to ${name(candidate)} in a new tab`);
+            return open;
+          }
+        } catch (error) {
+          console.warn("Invalid track link:", link, error);
+        }
+      }
+      const unavailable = element("button", "Unavailable", "season-secondary season-track-play");
+      unavailable.type = "button";
+      unavailable.disabled = true;
+      unavailable.title = "No playable track link is available.";
+      unavailable.setAttribute("aria-label", `Playback unavailable for ${name(candidate)}`);
+      return unavailable;
+    }
+    return { control, stop };
+  }
+
+  function exclusionPicker(candidates, allowed, selected, buttonText, submit, cancel, playback) {
     const picker = element("div", undefined, "season-exclusion-picker");
     const required = candidates.length % 2;
     const status = element("p", "", "season-note");
@@ -486,7 +671,13 @@
         });
         const description = `${name(candidate)}${candidate.album ? ` · ${candidate.album}` : ""} · ${monthLabel(candidate.monthKey)}`;
         label.append(input, element("span", description));
-        fieldset.append(label);
+        if (playback) {
+          const row = element("div", undefined, "season-exclusion-entry");
+          row.append(label, playback(candidate));
+          fieldset.append(row);
+        } else {
+          fieldset.append(label);
+        }
         inputs.push(input);
       }
       picker.append(fieldset);
@@ -512,7 +703,7 @@
     return picker;
   }
 
-  function bracketView(game, current) {
+  function bracketView(game, current, playback) {
     const bracket = element("div", undefined, "season-bracket");
     bracket.tabIndex = 0;
     bracket.setAttribute("role", "region");
@@ -544,8 +735,9 @@
         for (const [index, slot] of [match.first, match.second].entries()) {
           const participant = slot === null ? (match.bye && index === 1 ? "Bye" : "To be decided") : name(game.candidates[slot]);
           const won = slot !== null && match.winner === slot;
-          const entry = element("div", `${participant}${won ? (match.bye ? " · advances" : " · winner") : ""}`,
-            won ? "season-bracket-winner" : "");
+          const entry = element("div", undefined, won ? "season-bracket-winner" : "");
+          entry.append(element("span", `${participant}${won ? (match.bye ? " · advances" : " · winner") : ""}`));
+          if (playback && slot !== null) entry.append(playback(game.candidates[slot]));
           row.append(entry);
         }
         list.append(row);
@@ -609,6 +801,7 @@
     box.append(element("h4", heading), body);
     container.append(box);
     const active = season;
+    const playback = type === "albums" ? null : makeTrackPlayer(active, box);
     const newSelection = new Set();
     let roundSelection = new Set();
     let selectionRound = null;
@@ -622,6 +815,7 @@
       disconnectBracket = () => {};
       body.replaceChildren();
       if (!snapshot.exists) {
+        playback?.stop();
         flow?.update(type, false);
         body.append(element("p", `${candidates.length} candidates · ${active.voters.length} eligible voters`));
         if (candidates.length < 2) body.append(element("p", "At least two candidates are needed.", "season-note"));
@@ -652,7 +846,7 @@
               report(error);
               start.disabled = false;
             }
-          });
+          }, undefined, playback?.control);
         body.append(picker);
         return;
       }
@@ -730,7 +924,7 @@
               report(error);
               button.disabled = false;
             }
-          }));
+          }, undefined, playback?.control));
       } else if (!match) {
         body.append(element("p", "This bracket has no available matchup.", "season-note"));
       } else {
@@ -767,7 +961,13 @@
               vote.disabled = false;
             }
           });
-          body.append(vote);
+          if (playback) {
+            const choice = element("div", undefined, "season-match-choice");
+            choice.append(vote, playback.control(candidate));
+            body.append(choice);
+          } else {
+            body.append(vote);
+          }
         }
       }
       const reset = element("button", "Reset bracket", "season-secondary season-reset-bracket");
@@ -826,13 +1026,13 @@
             "Confirm reset", resetGame, () => {
               resetSelection = null;
               picker.replaceWith(reset);
-            });
+            }, playback?.control);
           return picker;
         };
         reset.addEventListener("click", () => reset.replaceWith(showPicker()));
         body.append(resetSelection ? showPicker() : reset);
       }
-      const bracket = bracketView(game, match);
+      const bracket = bracketView(game, match, playback?.control);
       body.append(bracket.node);
       disconnectBracket = bracket.connect();
     };
@@ -846,6 +1046,7 @@
     };
     document.addEventListener("musicframe:moderators-changed", refreshModeratorControls);
     listeners.push(() => {
+      playback?.stop();
       disconnectBracket();
       document.removeEventListener("musicframe:moderators-changed", refreshModeratorControls);
       unsubscribe();
@@ -859,10 +1060,12 @@
     const body = element("div");
     box.append(element("h4", `${heading} · Previous game`), body);
     const active = season;
+    const playback = type === "albums" ? null : makeTrackPlayer(active, box);
     const unsubscribe = ref.onSnapshot((snapshot) => {
       if (season !== active) return;
       body.replaceChildren();
       if (!snapshot.exists) {
+        playback?.stop();
         box.remove();
         return;
       }
@@ -906,10 +1109,19 @@
             vote.disabled = false;
           }
         });
-        body.append(vote);
+        if (playback) {
+          const choice = element("div", undefined, "season-match-choice");
+          choice.append(vote, playback.control(candidate));
+          body.append(choice);
+        } else {
+          body.append(vote);
+        }
       }
     }, report);
-    listeners.push(unsubscribe);
+    listeners.push(() => {
+      playback?.stop();
+      unsubscribe();
+    });
   }
 
   function makeGameFlow(container) {
@@ -921,6 +1133,7 @@
     navigation.setAttribute("aria-label", "Framey game sequence");
     const stages = types.map(() => element("div", undefined, "season-game-stage hidden"));
     let selected = null;
+    let visibleStage = null;
     const buttons = types.map((type, index) => {
       const button = element("button", `${index + 1}. ${labels[index]}`, "season-secondary");
       button.type = "button";
@@ -949,6 +1162,10 @@
       if (ready && (selected === null || !unlocked(selected))) {
         const firstIncomplete = types.findIndex((type) => !states.get(type));
         selected = firstIncomplete === -1 ? 0 : firstIncomplete;
+      }
+      if (visibleStage !== selected) {
+        stopActiveTrack?.();
+        visibleStage = selected;
       }
       buttons.forEach((button, index) => {
         button.disabled = !ready || !unlocked(index);
