@@ -965,7 +965,7 @@ test("reset requires confirmation and rejects votes from before a reset", async 
   assert.match(app.nodes.get("seasonStatus").textContent, /matchup has changed/i);
   app.context.currentUser.email = "outsider";
   subscribers.get(key)(snapshot(key));
-  assert.equal(body.children.find((child) => child.classList.contains("season-reset-bracket")).disabled, true);
+  assert.equal(body.children.find((child) => child.classList.contains("season-reset-bracket")), undefined);
 });
 
 test("a reset does not erase a vote received during confirmation", async () => {
@@ -1003,7 +1003,7 @@ test("only moderators can reset, including moderators outside the voter list", a
   app.moderators.delete("y");
   app.context.currentUser.email = "y";
   subscribers.get(key)(snapshot(key));
-  assert.equal(body.children.find((child) => child.classList.contains("season-reset-bracket")).disabled, true);
+  assert.equal(body.children.find((child) => child.classList.contains("season-reset-bracket")), undefined);
   assert.equal(body.children.find((child) => child.classList.contains("season-choice")).disabled, false);
   app.context.currentUser.email = "moderator";
   subscribers.get(key)(snapshot(key));
@@ -1041,6 +1041,12 @@ test("moderator controls refresh when the moderator list finishes loading", asyn
   app.makeBracketGame("albums", container);
   const body = container.children[0].children[1];
   await drawButton(body).click();
+  app.moderators.delete("x");
+  app.context.document.dispatchEvent({ type: "musicframe:moderators-changed" });
+  assert.equal(body.children.find((child) => child.classList.contains("season-reset-bracket")), undefined);
+  app.moderators.add("x");
+  app.context.document.dispatchEvent({ type: "musicframe:moderators-changed" });
+  assert.equal(body.children.find((child) => child.classList.contains("season-reset-bracket")).disabled, false);
   app.context.currentUser.email = "new-moderator";
   app.moderators.add("new-moderator");
   app.context.document.dispatchEvent({ type: "musicframe:moderators-changed" });
@@ -1086,6 +1092,14 @@ test("previous brackets convert only after selection and confirmation", async ()
   await body.children.find((node) => node.classList.contains("season-reset-bracket")).click();
   assert.equal(documents.get(key), previous);
   let picker = body.children.find((node) => node.classList.contains("season-exclusion-picker"));
+  app.moderators.delete("x");
+  app.context.document.dispatchEvent({ type: "musicframe:moderators-changed" });
+  assert.equal(body.children.find((node) => node.classList.contains("season-reset-bracket")), undefined);
+  assert.equal(body.children.find((node) => node.classList.contains("season-exclusion-picker")), undefined);
+  app.moderators.add("x");
+  app.context.document.dispatchEvent({ type: "musicframe:moderators-changed" });
+  await body.children.find((node) => node.classList.contains("season-reset-bracket")).click();
+  picker = body.children.find((node) => node.classList.contains("season-exclusion-picker"));
   const confirmButton = () => picker.children.find((node) => node.textContent === "Confirm reset");
   assert.equal(confirmButton().disabled, false);
   subscribers.get(key)(snapshot(key));
@@ -1156,7 +1170,7 @@ test("a new odd bracket excludes one entry and asks again when a later round is 
   assert.ok(body.children.some((node) => node.textContent.includes("Match 1 of 2")));
   app.context.currentUser.email = "outsider";
   subscribers.get(key)(snapshot(key));
-  assert.equal(body.children.find((node) => node.classList.contains("season-reset-bracket")).disabled, true);
+  assert.equal(body.children.find((node) => node.classList.contains("season-reset-bracket")), undefined);
 });
 
 test("conversion of an old bracket cannot erase a vote received during confirmation", async () => {

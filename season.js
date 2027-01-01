@@ -1201,7 +1201,9 @@
         }
       }
       const reset = element("button", "Reset bracket", "season-secondary season-reset-bracket");
-      reset.disabled = !currentUser?.email || !isModerator(currentUser.email);
+      const canReset = Boolean(currentUser?.email && isModerator(currentUser.email));
+      if (!canReset) resetSelection = null;
+      reset.disabled = !canReset;
       reset.title = reset.disabled ? "Only moderators can reset this bracket." : "Reset this bracket's votes and progress.";
       const resetGame = async (excludedIds, button) => {
         const email = currentUser?.email;
@@ -1246,7 +1248,7 @@
       };
       if (game.format === "single-elimination-v4") {
         reset.addEventListener("click", () => resetGame([], reset));
-        body.append(reset);
+        if (canReset) body.append(reset);
       } else {
         const showPicker = () => {
           resetSelection = resetSelection || new Set();
@@ -1260,7 +1262,7 @@
           return picker;
         };
         reset.addEventListener("click", () => reset.replaceWith(showPicker()));
-        body.append(resetSelection ? showPicker() : reset);
+        if (canReset) body.append(resetSelection ? showPicker() : reset);
       }
       const bracket = bracketView(game, currentMatches, playback?.control);
       body.append(bracket.node);
