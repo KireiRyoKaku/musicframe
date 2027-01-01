@@ -7,10 +7,10 @@
   let genreTooltipTrigger = null;
   let genreTooltipTimer = null;
   let highlightIndex = 0;
-  let announcingSeason = false;
   let sharedListener = null;
   let sharedUser = null;
   let seenSharedStart = null;
+  let sharedSeason = null;
   let stopActiveTrack = null;
   const highlightTitles = [
     "Albums in the season", "Listening time", "Genres heard", "Shortest album", "Longest album",
@@ -821,9 +821,9 @@
         body.append(element("p", `${candidates.length} candidates · ${active.voters.length} eligible voters`));
         if (candidates.length < 2) body.append(element("p", "At least two candidates are needed.", "season-note"));
         if (!active.voters.length) body.append(element("p", "No eligible season participants found.", "season-note"));
-        else if (!active.voters.includes(currentUser?.email)) body.append(element("p", "Only eligible participants can draw the bracket.", "season-note"));
+        if (!canManageSeason()) body.append(element("p", "Only moderators can draw the bracket.", "season-note"));
         if (candidates.length < 2) return;
-        const picker = exclusionPicker(candidates, active.voters.includes(currentUser?.email), newSelection,
+        const picker = exclusionPicker(candidates, Boolean(active.voters.length && canManageSeason()), newSelection,
           "Draw bracket", async (excludedIds, start) => {
             const email = currentUser?.email;
             start.disabled = true;
@@ -834,11 +834,20 @@
                 return copy;
               }), active.voters, excludedIds);
               await db.runTransaction(async (transaction) => {
-                if (season !== active || currentUser?.email !== email || !active.voters.includes(email)) {
-                  throw new Error("The season or eligible participant has changed.");
+                if (season !== active || currentUser?.email !== email || !canManageSeason()) {
+                  throw new Error("The season or moderator has changed.");
+                }
+                if (active.sessionId) {
+                  const session = await transaction.get(db.collection("config").doc("frameySession"));
+                  if (!session.exists || session.data().id !== active.sessionId) {
+                    throw new Error("The shared season has changed. Please use the current period.");
+                  }
                 }
                 if (flow) await flow.check(transaction, type);
                 const existing = await transaction.get(ref);
+                if (season !== active || currentUser?.email !== email || !canManageSeason()) {
+                  throw new Error("The season or moderator has changed.");
+                }
                 if (!existing.exists) {
                   transaction.set(ref, { start: active.start, end: active.end, type, ...prepared });
                 }
@@ -1208,14 +1217,24 @@
     });
   }
 
-  async function loadSeason(event) {
-    event.preventDefault();
-    const start = $("seasonStart").value;
-    const end = $("seasonEnd").value;
-    if (!SeasonCore.validMonth(start) || !SeasonCore.validMonth(end) || start > end) {
-      $("seasonStatus").textContent = "Choose a valid start month no later than the end month.";
-      return;
+  function canManageSeason() {
+    const email = currentUser?.email;
+    return Boolean(email && auth?.currentUser?.email === email && isModerator(email) && !isTrackPreviewMode());
+  }
+
+  function updateSeasonControls() {
+    if (canManageSeason()) $("seasonChangePeriod").classList.remove("hidden");
+    else {
+      $("seasonChangePeriod").classList.add("hidden");
+      if (!season && !$("seasonPeriod").classList.contains("hidden")) {
+        $("seasonPeriod").classList.add("hidden");
+        $("seasonStatus").textContent = "Waiting for a moderator to start the season.";
+      }
     }
+  }
+
+  async function loadSeason(data) {
+    const { start, end } = data;
     if (!db || !currentUser || isTrackPreviewMode()) {
       $("seasonStatus").textContent = "Sign in to load season statistics.";
       return;
@@ -1238,7 +1257,7 @@
         .filter((participant) => !participant.left && participant.email)
         .map((participant) => participant.email))].sort();
       season = {
-        start, end, albums, participants, voters, durations: new Map(), frameyTimers: [],
+        start, end, sessionId: data.id, albums, participants, voters, durations: new Map(), frameyTimers: [],
         genres: SeasonDurations.summarizeGenres(albums),
         summary: SeasonCore.summarize(albums, getMonthKey(new Date())),
       };
@@ -1248,6 +1267,7 @@
       makeGameFlow(games);
       $("seasonPeriod").classList.add("hidden");
       $("seasonContent").classList.remove("hidden");
+      updateSeasonControls();
       $("seasonStatus").textContent = `${monthLabel(start)} – ${monthLabel(end)} · ${voters.length} season participants`;
       await fetchDurations();
     } catch (error) {
@@ -1256,50 +1276,81 @@
   }
 
   function showSeasonPeriod() {
+    if (!canManageSeason()) {
+      report(new Error("Only signed-in moderators can change the season period."));
+      return;
+    }
     ++generation;
     stopListeners();
     season = null;
     $("seasonContent").classList.add("hidden");
     $("seasonPeriod").classList.remove("hidden");
     $("seasonStatus").textContent = "";
-    announcingSeason = false;
-    $("seasonPeriodDescription").textContent = "Select the months to include in the statistics and Framey games.";
-    $("seasonSubmit").textContent = "Show season";
+    $("seasonPeriodDescription").textContent = "Choose the season to open for everyone.";
+    $("seasonSubmit").textContent = "Start for everyone";
   }
 
-  function openSharedSeason(data) {
-    if (!currentUser || !auth?.currentUser || isTrackPreviewMode()) return;
+  function openSharedSeason(data, force = false) {
+    if (!currentUser?.email || auth?.currentUser?.email !== currentUser.email || isTrackPreviewMode()) return;
     if (!data || typeof data.id !== "string" || !data.id || !SeasonCore.validMonth(data.start) ||
         !SeasonCore.validMonth(data.end) || data.start > data.end) {
       report(new Error("The shared Frameys period is invalid."));
       return;
     }
-    if (data.id === seenSharedStart) return;
+    sharedSeason = data;
+    if (!force && data.id === seenSharedStart) return;
     seenSharedStart = data.id;
-    announcingSeason = false;
     $("seasonStart").value = data.start;
     $("seasonEnd").value = data.end;
     page.classList.remove("hidden");
     $("seasonPeriod").classList.remove("hidden");
     page.scrollIntoView({ behavior: "smooth" });
-    void loadSeason({ preventDefault() {} });
+    void loadSeason(data);
   }
 
   function watchSharedSeason() {
     const email = currentUser?.email;
     if (!db || !email || !auth?.currentUser || auth.currentUser.email !== email || isTrackPreviewMode()) {
+      if (sharedUser) {
+        ++generation;
+        stopListeners();
+        season = null;
+        $("seasonContent").classList.add("hidden");
+      }
       sharedListener?.();
       sharedListener = null;
       sharedUser = null;
       seenSharedStart = null;
+      sharedSeason = null;
+      updateSeasonControls();
       return;
     }
     if (sharedListener && sharedUser === email) return;
     sharedListener?.();
+    if (sharedUser && sharedUser !== email) {
+      ++generation;
+      stopListeners();
+      season = null;
+      $("seasonContent").classList.add("hidden");
+    }
     seenSharedStart = null;
+    sharedSeason = null;
     sharedUser = email;
-    sharedListener = db.collection("config").doc("frameySession").onSnapshot((snapshot) => {
-      if (snapshot.exists && !snapshot.metadata?.hasPendingWrites) openSharedSeason(snapshot.data());
+    updateSeasonControls();
+    sharedListener = db.collection("config").doc("frameySession").onSnapshot({ includeMetadataChanges: true }, (snapshot) => {
+      if (snapshot.metadata?.hasPendingWrites) return;
+      if (snapshot.exists) {
+        openSharedSeason(snapshot.data());
+      } else if (sharedSeason) {
+        sharedSeason = null;
+        seenSharedStart = null;
+        ++generation;
+        stopListeners();
+        season = null;
+        $("seasonContent").classList.add("hidden");
+        $("seasonPeriod").classList.add("hidden");
+        $("seasonStatus").textContent = "Waiting for a moderator to start the season.";
+      }
     }, (error) => {
       sharedListener = null;
       sharedUser = null;
@@ -1308,7 +1359,6 @@
   }
 
   async function submitSeason(event) {
-    if (!announcingSeason) return loadSeason(event);
     event.preventDefault();
     const start = $("seasonStart").value;
     const end = $("seasonEnd").value;
@@ -1317,16 +1367,20 @@
       return;
     }
     const email = currentUser?.email;
-    if (!email || !isModerator(email) || !auth?.currentUser || auth.currentUser.email !== email) {
+    if (!canManageSeason()) {
       $("seasonStatus").textContent = "Only signed-in moderators can start Frameys for everyone.";
+      return;
+    }
+    if (!db) {
+      $("seasonStatus").textContent = "Unable to start the season: database unavailable.";
       return;
     }
     const button = $("seasonSubmit");
     button.disabled = true;
     try {
+      watchSharedSeason();
       const data = { id: db.collection("frameySessions").doc().id, start, end, startedBy: email };
       await db.collection("config").doc("frameySession").set(data);
-      openSharedSeason(data);
     } catch (error) {
       report(error);
     } finally {
@@ -1336,20 +1390,26 @@
 
   $("seasonToggle").addEventListener("click", () => {
     page.classList.remove("hidden");
-    showSeasonPeriod();
+    if (season) {
+      $("seasonContent").classList.remove("hidden");
+      updateSeasonControls();
+    } else if (sharedSeason) {
+      openSharedSeason(sharedSeason, true);
+    } else if (canManageSeason()) {
+      showSeasonPeriod();
+    } else {
+      $("seasonPeriod").classList.add("hidden");
+      $("seasonContent").classList.add("hidden");
+      $("seasonStatus").textContent = "Waiting for a moderator to start the season.";
+    }
     page.scrollIntoView({ behavior: "smooth" });
   });
   $("startSharedFrameysBtn").addEventListener("click", () => {
-    if (!currentUser?.email || !isModerator(currentUser.email)) {
-      report(new Error("Only moderators can start Frameys for everyone."));
-      return;
-    }
     showSeasonPeriod();
-    announcingSeason = true;
-    $("seasonPeriodDescription").textContent = "Choose the season to open for everyone.";
-    $("seasonSubmit").textContent = "Start for everyone";
-    page.classList.remove("hidden");
-    page.scrollIntoView({ behavior: "smooth" });
+    if (canManageSeason()) {
+      page.classList.remove("hidden");
+      page.scrollIntoView({ behavior: "smooth" });
+    }
   });
   $("seasonChangePeriod").addEventListener("click", showSeasonPeriod);
   $("seasonClose").addEventListener("click", () => {
@@ -1367,9 +1427,12 @@
     sharedListener = null;
     sharedUser = null;
     seenSharedStart = null;
+    sharedSeason = null;
+    updateSeasonControls();
   });
   $("seasonForm").addEventListener("submit", submitSeason);
   document.addEventListener("musicframe:user-changed", watchSharedSeason);
+  document.addEventListener("musicframe:moderators-changed", updateSeasonControls);
   if (auth) auth.onAuthStateChanged(watchSharedSeason);
   $("seasonGenreTooltip").addEventListener("pointerenter", () => clearTimeout(genreTooltipTimer));
   $("seasonGenreTooltip").addEventListener("pointerleave", (event) => {

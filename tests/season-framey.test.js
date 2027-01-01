@@ -206,7 +206,8 @@ function mockDatabase(entries = []) {
           if (!id) id = `generated-${++nextId}`;
           return {
             id,
-            onSnapshot(callback) {
+            onSnapshot(options, callback) {
+              if (typeof options === "function") callback = options;
               if (!subscribers.has(id)) {
                 const callbacks = new Set();
                 const notify = (value) => callbacks.forEach((handler) => handler(value));
@@ -241,7 +242,8 @@ function mockDatabase(entries = []) {
 }
 
 function drawButton(body) {
-  return body.children[1].children.find((node) => node.textContent === "Draw bracket");
+  return body.children.find((node) => node.classList.contains("season-exclusion-picker"))
+    .children.find((node) => node.textContent === "Draw bracket");
 }
 
 function selectExclusions(picker, indexes) {
@@ -518,6 +520,7 @@ test("shared brackets preserve previous games and reject stale matchup votes", a
   const staleButton = voteButtons[1];
   await voteButtons[0].click();
   app.context.currentUser.email = "y";
+  app.moderators.delete("y");
   subscribers.get(bracketKey)(snapshot(bracketKey));
   await bracketBody.children.find((child) => child.classList.contains("season-choice") &&
     child.textContent.startsWith(albums[match.first].title)).click();
@@ -551,6 +554,8 @@ test("shared brackets preserve previous games and reject stale matchup votes", a
   assert.equal(documents.get(bracketKey).complete, true);
   assert.ok(bracketBody.children.some((child) => child.textContent.includes(`Framey: ${finalTitle}`)));
   app.context.showCustomConfirm = async () => true;
+  app.context.currentUser.email = "x";
+  subscribers.get(bracketKey)(snapshot(bracketKey));
   await bracketBody.children.find((child) => child.classList.contains("season-reset-bracket")).click();
   assert.equal(documents.get(bracketKey).complete, false);
   assert.equal(documents.get(legacyKey).votes.x, "a");
@@ -895,6 +900,7 @@ test("a moderator starts a shared period that opens for signed-in participants",
   const participant = createFrameys([], false, db);
   participant.context.currentUser.email = "y";
   participant.context.auth.currentUser.email = "y";
+  participant.moderators.delete("y");
   moderator.context.auth.callback();
   participant.context.auth.callback();
   moderator.nodes.get("startSharedFrameysBtn").click();
@@ -910,6 +916,8 @@ test("a moderator starts a shared period that opens for signed-in participants",
   assert.equal(participant.nodes.get("seasonPage").classList.contains("hidden"), false);
   assert.equal(participant.nodes.get("seasonPeriod").classList.contains("hidden"), true);
   assert.equal(participant.nodes.get("seasonContent").classList.contains("hidden"), false);
+  assert.equal(participant.nodes.get("seasonChangePeriod").classList.contains("hidden"), true);
+  assert.equal(moderator.nodes.get("seasonChangePeriod").classList.contains("hidden"), false);
   const lateParticipant = createFrameys([], false, db);
   lateParticipant.context.currentUser.email = "late";
   lateParticipant.context.auth.currentUser.email = "late";
@@ -924,17 +932,126 @@ test("a moderator starts a shared period that opens for signed-in participants",
   const pending = { ...saved, id: "another-session" };
   subscribers.get("frameySession")({ exists: true, data: () => pending, metadata: { hasPendingWrites: true } });
   assert.equal(participant.nodes.get("seasonPage").classList.contains("hidden"), true);
+  participant.nodes.get("seasonToggle").click();
+  await new Promise(setImmediate);
+  assert.equal(participant.nodes.get("seasonContent").classList.contains("hidden"), false);
+  participant.nodes.get("seasonChangePeriod").handlers.click();
+  assert.equal(participant.nodes.get("seasonPeriod").classList.contains("hidden"), true);
+  participant.nodes.get("seasonStart").value = "2024-01";
+  await participant.nodes.get("seasonForm").handlers.submit({ preventDefault() {} });
+  assert.equal(documents.get("frameySession"), saved);
+
+  moderator.nodes.get("seasonChangePeriod").click();
+  moderator.nodes.get("seasonStart").value = "2024-01";
+  moderator.nodes.get("seasonEnd").value = "2024-12";
+  await moderator.nodes.get("seasonForm").handlers.submit({ preventDefault() {} });
+  await new Promise(setImmediate);
+  assert.equal(documents.get("frameySession").start, "2024-01");
+  assert.equal(participant.nodes.get("seasonStart").value, "2024-01");
+  assert.equal(lateParticipant.nodes.get("seasonEnd").value, "2024-12");
+  const updated = documents.get("frameySession");
   moderator.context.currentUser.email = "outsider";
   moderator.nodes.get("startSharedFrameysBtn").click();
-  assert.equal(documents.get("frameySession"), saved);
-  assert.match(moderator.nodes.get("seasonStatus").textContent, /only moderators/i);
+  assert.equal(documents.get("frameySession"), updated);
+  assert.match(moderator.nodes.get("seasonStatus").textContent, /only.*moderators/i);
 });
 
-test("the period selector opens separately without loading a season automatically", () => {
-  const app = createFrameys([]);
+test("only moderators can choose a season when none has been started", async () => {
+  const { db, documents } = mockDatabase();
+  const app = createFrameys([], false, db);
+  app.setSeason(null);
+  app.context.currentUser.email = "participant";
+  app.context.auth.currentUser.email = "participant";
+  app.context.auth.callback();
+  app.nodes.get("seasonToggle").click();
+  assert.equal(app.nodes.get("seasonPeriod").classList.contains("hidden"), true);
+  assert.match(app.nodes.get("seasonStatus").textContent, /waiting for a moderator/i);
+  app.context.document.getElementById("seasonStart").value = "2025-11";
+  app.context.document.getElementById("seasonEnd").value = "2026-12";
+  await app.nodes.get("seasonForm").handlers.submit({ preventDefault() {} });
+  assert.equal(documents.has("frameySession"), false);
+  app.context.currentUser.email = "x";
+  app.context.auth.currentUser.email = "x";
+  app.context.auth.callback();
   app.nodes.get("seasonToggle").click();
   assert.equal(app.nodes.get("seasonPeriod").classList.contains("hidden"), false);
   assert.equal(app.nodes.get("seasonContent").classList.contains("hidden"), true);
-  assert.equal(app.nodes.get("seasonSubmit").textContent, "Show season");
+  assert.equal(app.nodes.get("seasonSubmit").textContent, "Start for everyone");
   assert.equal(app.nodes.get("seasonStatus").textContent, "");
+});
+
+test("the starting moderator opens the season only after the shared write is acknowledged", async () => {
+  const { db, documents, subscribers, snapshot } = mockDatabase();
+  const collection = db.collection.bind(db);
+  db.collection = (name) => {
+    const result = collection(name);
+    if (name === "config") {
+      const doc = result.doc;
+      result.doc = (id) => {
+        const ref = doc(id);
+        if (id === "frameySession") {
+          const onSnapshot = ref.onSnapshot;
+          ref.onSnapshot = (options, callback, onError) => {
+            assert.equal(options.includeMetadataChanges, true);
+            return onSnapshot(options, callback, onError);
+          };
+          ref.set = async (data) => {
+            documents.set(id, data);
+            subscribers.get(id)({ ...snapshot(id), metadata: { hasPendingWrites: true } });
+          };
+        }
+        return ref;
+      };
+    }
+    return result;
+  };
+  const app = createFrameys([], false, db);
+  app.setSeason(null);
+  app.context.auth.callback();
+  app.nodes.get("startSharedFrameysBtn").click();
+  app.context.document.getElementById("seasonStart").value = "2025-11";
+  app.context.document.getElementById("seasonEnd").value = "2026-12";
+  await app.nodes.get("seasonForm").handlers.submit({ preventDefault() {} });
+  assert.equal(app.nodes.get("seasonContent").classList.contains("hidden"), true);
+  subscribers.get("frameySession")({ ...snapshot("frameySession"), metadata: { hasPendingWrites: false } });
+  await new Promise(setImmediate);
+  assert.equal(app.nodes.get("seasonContent").classList.contains("hidden"), false);
+});
+
+test("only a moderator can draw a game, including when not a season voter", async () => {
+  const albums = [rated("a", "Alpha", 9), { ...rated("b", "Beta", 8), monthKey: "2025-12" }];
+  const { db, documents } = mockDatabase();
+  const app = createFrameys(albums, false, db);
+  app.context.currentUser.email = "participant";
+  app.context.auth.currentUser.email = "participant";
+  const container = new Node();
+  app.makeBracketGame("albums", container);
+  const body = container.children[0].children[1];
+  assert.equal(drawButton(body).disabled, true);
+  assert.match(body.children[1].textContent, /only moderators/i);
+  await drawButton(body).handlers.click();
+  assert.equal(documents.has("2025-11_2025-11_albums_bracket"), false);
+  app.context.currentUser.email = "moderator";
+  app.context.auth.currentUser.email = "moderator";
+  app.context.document.dispatchEvent({ type: "musicframe:moderators-changed" });
+  assert.equal(drawButton(body).disabled, false);
+  await drawButton(body).click();
+  assert.ok(documents.has("2025-11_2025-11_albums_bracket"));
+});
+
+test("a stale shared season cannot start a bracket after the period changes", async () => {
+  const albums = [rated("a", "Alpha", 9), { ...rated("b", "Beta", 8), monthKey: "2025-12" }];
+  const { db, documents } = mockDatabase([["frameySession", { id: "new-session" }]]);
+  const app = createFrameys(albums, false, db);
+  app.setSeason({
+    start: "2025-11", end: "2025-11", sessionId: "old-session",
+    albums, voters: ["x", "y"], durations: new Map(), frameyTimers: [],
+    summary: SeasonCore.summarize(albums, "2026-12"),
+  });
+  const container = new Node();
+  app.makeBracketGame("albums", container);
+  const body = container.children[0].children[1];
+  await drawButton(body).click();
+  assert.equal(documents.has("2025-11_2025-11_albums_bracket"), false);
+  assert.match(app.nodes.get("seasonStatus").textContent, /shared season has changed/i);
 });

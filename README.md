@@ -11,7 +11,7 @@ A collaborative music review website with Google authentication and cloud-based 
 - **YouTube Music Integration**: Automatically search and add albums with cover art
 - **User Restrictions**: Only approved users can sign in (configurable)
 - **Monthly Navigation**: Browse through different months with arrow buttons
-- **Season Statistics and Awards**: Compare albums and tracks over an editable month range and play shared voting games
+- **Season Statistics and Awards**: A moderator selects the shared month range for statistics, awards, and voting games
 - **Avatar Display**: See profile pictures of all participants
 - **Album Grid**: Display album covers with titles and artists, clickable to YouTube Music
 - **One Album Per User**: Each participant can add one album per month
@@ -87,43 +87,26 @@ const ALLOWED_USERS = [
 
 ### 4. Set Firebase Security Rules
 
-1. In Firebase Console, go to **Firestore Database** → **Rules**
-2. Replace with these rules:
-```javascript
-rules_version = '2';
-service cloud.firestore {
-  match /databases/{database}/documents {
-    match /participants/{participantId} {
-      allow read: if true;
-      allow create: if true;
-      allow delete: if false;
-    }
-    match /albums/{albumId} {
-      allow read: if true;
-      allow create: if true;
-      allow update: if true;
-      allow delete: if true;
-    }
-    match /frameyGames/{gameId} {
-      allow read: if true;
-      allow create, update: if true;
-    }
-    match /config/moderators {
-      allow read: if request.auth != null;
-    }
-    match /config/frameySession {
-      allow read: if request.auth != null;
-      allow create, update: if request.auth != null
-        && request.auth.token.email_verified == true
-        && request.auth.token.email in
-          get(/databases/$(database)/documents/config/moderators).data.emails;
-    }
-  }
-}
-```
-**Note:** These rules allow anyone to write to the database. For production, you should implement proper Firebase Authentication and restrict access. For now, we're using client-side validation with the allowed users list.
+The deployed rules are maintained in [firestore.rules](firestore.rules).
+After signing in with `firebase login`, deploy them manually with:
 
-3. Click **Publish**
+```bash
+firebase deploy --only firestore:rules
+```
+
+The GitHub Actions workflow deploys rules when their configuration changes on
+`main`, or when manually started from the Actions tab. Its Workload Identity
+Federation provider is restricted to this repository, branch, and workflow, and
+its service account can validate and publish rules. Their identifiers are stored
+in the GitHub repository variables `GCP_WORKLOAD_IDENTITY_PROVIDER` and
+`FIREBASE_DEPLOY_SERVICE_ACCOUNT`. Changes made directly in Firebase are not
+automatically imported into the repository.
+
+The current rules permit public reads and several public writes. They are not
+a complete production security policy. In Firestore, create the
+`config/moderators` document with an `emails` array containing the verified
+Google sign-in addresses of moderators; the client-side fallback moderator list
+does not grant Firestore permissions.
 
 ### 5. Run Locally
 
@@ -143,7 +126,9 @@ Then open: http://localhost:8000
 
 ### Season statistics and awards
 
-Open **Season statistics and awards** and choose inclusive start and end months.
+A moderator starts the shared season and chooses inclusive start and end months.
+Open **Season statistics and awards** to view the current shared season;
+only a moderator can change its period.
 The highlights can be explored by swiping or scrolling horizontally,
 using the navigation buttons, or focusing the highlights and using arrow keys.
 After the season facts, the Frameys open with slides for the most mediocre,
@@ -206,7 +191,7 @@ automatic lookups use quota each time a season is opened.
 
 The album game includes the highest average-rated album from each month,
 including ties. The other games include tracks marked favorite and least
-favorite, respectively. Drawing a bracket freezes its candidates and the
+favorite, respectively. A moderator draws each bracket, freezing its candidates and the
 currently recorded, non-left participants in the selected months. Candidates
 are randomly drawn into a single-elimination bracket. Whenever a round has an
 odd number of entries, an eligible participant chooses one to eliminate before
@@ -235,15 +220,14 @@ Tracks without a playable link are marked unavailable.
 
 Moderators can choose **Start Frameys for everyone**, select a period, and
 open it for all signed-in participants. The latest shared period is also opened
-when someone signs in later; closing it does not restart it until the moderator
-starts another session. This uses `config/frameySession` and requires the
-Firestore rule above and an existing `config/moderators` document with an
-`emails` array. Existing deployments must publish the rule.
+when someone signs in later; anyone can reopen it after closing it. Changing the
+period opens the new shared season for everyone. This uses `config/frameySession`
+and requires [firestore.rules](firestore.rules) and an existing
+`config/moderators` document with an `emails` array.
 
-The example Firestore rules above are intentionally open, including for shared
-games: client-side voter and moderator checks are not a security boundary. Existing
-deployments must add a `frameyGames` rule that enforces moderator-only resets.
-Restrict rules and use Firebase Authentication for production.
+The current Firestore rules allow anyone to update existing games: client-side
+voter and moderator checks are not a security boundary. Restrict game updates
+and other public writes before production use.
 
 ### Adding Albums
 
