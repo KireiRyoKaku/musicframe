@@ -128,7 +128,9 @@ Then open: http://localhost:8000
 
 A moderator starts the shared season and chooses inclusive start and end months.
 Open **Season statistics and awards** to view the current shared season;
-only a moderator can change its period.
+only a moderator can change its period. The selected period and **Close**
+button remain visible at the top while scrolling. Use **📊 Stats**, **🏆 Awards**
+and **🎮 Games** to switch between the season's three sections.
 The highlights can be explored by swiping or scrolling horizontally,
 using the navigation buttons, or focusing the highlights and using arrow keys.
 After the season facts, the Frameys open with slides for the most mediocre,
@@ -197,11 +199,15 @@ are randomly drawn into a single-elimination bracket. Whenever a round has an
 odd number of entries, an eligible participant chooses one to eliminate before
 the remaining entries are paired. For example, 11 entries become 10, whose
 five winners become four after another exclusion. There are no byes.
-Each voter chooses one of two entries in
-the current matchup; all
-voters must vote to advance, and ties require everyone to vote again. The final
+Each voter can choose an entry in every matchup of the current round, in any
+order. Your choice is marked, and you can reset and change it until a moderator
+advances the round. All voters must vote on each matchup before the moderator
+can advance; tied matches are cleared for everyone to vote again while other
+matches keep their votes. Earlier bracket formats still advance automatically;
+moderators can reset them to use the current format. The final
 winner receives the Framey. Brackets and votes are shared through Firestore and
-are keyed by month range and category. Games appear one at a time: least-favorite
+are keyed by month range and category. Everyone should refresh after an update:
+an older open client can still advance a round automatically. Games appear one at a time: least-favorite
 song, favorite song, then album of the season. Each bracket unlocks when all
 previous brackets have a winner; resetting an earlier one locks later games
 until it is finished again. They do not automatically change when
@@ -215,7 +221,8 @@ preserves the candidate and voter lists, and creates a new draw. Excluded
 entries and their rounds remain visible in the game.
 The mirrored bracket connects matchups only after their destinations are known.
 Track games offer play buttons in matchups, brackets and elimination choices.
-YouTube tracks play in an embedded player; other linked tracks open in a new tab.
+YouTube tracks play in a centered floating player without blocking the page;
+use its YouTube controls to pause and seek. Other linked tracks open in a new tab.
 Tracks without a playable link are marked unavailable.
 
 Moderators can choose **Start Frameys for everyone**, select a period, and

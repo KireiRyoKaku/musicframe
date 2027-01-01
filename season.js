@@ -7,6 +7,10 @@
   let genreTooltipTrigger = null;
   let genreTooltipTimer = null;
   let highlightIndex = 0;
+  let selectedSection = "stats";
+  let highlightSection = "stats";
+  const highlightIndexes = { stats: 0, awards: 6 };
+  const highlightRanges = { stats: [0, 6], awards: [6, 11] };
   let sharedListener = null;
   let sharedUser = null;
   let seenSharedStart = null;
@@ -41,6 +45,13 @@
   function monthLabel(key) {
     const [year, month] = key.split("-").map(Number);
     return `${new Date(year, month - 1, 1).toLocaleString(undefined, { month: "short", year: "numeric" })}${month === 12 ? " · Classic month" : ""}`;
+  }
+
+  function setSharedSeason(data) {
+    sharedSeason = data;
+    $("seasonActivePeriod").textContent = data
+      ? `Season: ${monthLabel(data.start)} – ${monthLabel(data.end)}`
+      : "";
   }
 
   function name(item) {
@@ -413,15 +424,21 @@
   }
 
   function setHighlightIndex(index) {
-    highlightIndex = Math.max(0, Math.min(highlightTitles.length - 1, index));
-    $("seasonHighlightPrevious").disabled = highlightIndex === 0;
-    $("seasonHighlightNext").disabled = highlightIndex === highlightTitles.length - 1;
-    $("seasonHighlightPosition").textContent = `${highlightIndex + 1} / ${highlightTitles.length} · ${highlightTitles[highlightIndex]}`;
+    const [start, end] = highlightRanges[highlightSection];
+    highlightIndex = Math.max(start, Math.min(end - 1, index));
+    highlightIndexes[highlightSection] = highlightIndex;
+    $("seasonHighlightPrevious").disabled = highlightIndex === start;
+    $("seasonHighlightNext").disabled = highlightIndex === end - 1;
+    $("seasonHighlightPosition").textContent = `${highlightIndex - start + 1} / ${end - start} · ${highlightTitles[highlightIndex]}`;
     if (highlightTitles[highlightIndex] !== "Genres heard") hideGenreTooltip();
     document.querySelectorAll(".season-highlight-dot").forEach((button, i) => {
+      if (i >= start && i < end) button.classList.remove("hidden");
+      else button.classList.add("hidden");
       button.setAttribute("aria-pressed", i === highlightIndex ? "true" : "false");
     });
     [...$("seasonHighlights").children].forEach((slide, i) => {
+      if (i >= start && i < end) slide.classList.remove("hidden");
+      else slide.classList.add("hidden");
       slide.setAttribute("aria-hidden", i === highlightIndex ? "false" : "true");
       slide.querySelectorAll("a[href], .season-genre-word, .season-framey-reveal-button").forEach((control) => {
         control.tabIndex = i === highlightIndex ? 0 : -1;
@@ -429,13 +446,36 @@
     });
   }
 
-  function goToHighlight(index) {
+  function goToHighlight(index, behavior) {
     const track = $("seasonHighlights");
     setHighlightIndex(index);
     track.scrollTo({
-      left: highlightIndex * track.clientWidth,
-      behavior: window.matchMedia("(prefers-reduced-motion: reduce)").matches ? "auto" : "smooth",
+      left: (highlightIndex - highlightRanges[highlightSection][0]) * track.clientWidth,
+      behavior: behavior || (window.matchMedia("(prefers-reduced-motion: reduce)").matches ? "auto" : "smooth"),
     });
+  }
+
+  function selectSeasonSection(section) {
+    if (selectedSection === "games" && section !== "games") stopActiveTrack?.();
+    selectedSection = section;
+    const games = section === "games";
+    if (games) {
+      hideGenreTooltip();
+      $("seasonHighlightsPanel").classList.add("hidden");
+      $("seasonGamesPanel").classList.remove("hidden");
+    } else {
+      highlightSection = section;
+      $("seasonGamesPanel").classList.add("hidden");
+      $("seasonHighlightsPanel").classList.remove("hidden");
+      const label = section === "stats" ? "Season statistics" : "Framey awards";
+      $("seasonHighlightsPanel").setAttribute("aria-label", label);
+      $("seasonHighlights").setAttribute("aria-label", `${label}. Scroll or use the arrow keys to navigate.`);
+      $("seasonHighlightsLabel").textContent = label.toUpperCase();
+      goToHighlight(highlightIndexes[section], "auto");
+    }
+    for (const [name, id] of [["stats", "seasonStatsTab"], ["awards", "seasonAwardsTab"], ["games", "seasonGamesTab"]]) {
+      $(id).setAttribute("aria-pressed", name === section ? "true" : "false");
+    }
   }
 
   function renderStats() {
@@ -535,17 +575,18 @@
       ...season.frameySlides,
     ];
     highlights.forEach((slide, i) => {
+      const [start, end] = highlightRanges[i < highlightRanges.stats[1] ? "stats" : "awards"];
       slide.classList.add("season-highlight");
-      slide.dataset.step = String(i + 1).padStart(2, "0");
+      slide.dataset.step = String(i - start + 1).padStart(2, "0");
       slide.setAttribute("aria-roledescription", "slide");
-      slide.setAttribute("aria-label", `${i + 1} of ${highlights.length}: ${highlightTitles[i]}`);
+      slide.setAttribute("aria-label", `${i - start + 1} of ${end - start}: ${highlightTitles[i]}`);
     });
     const track = $("seasonHighlights");
     if (hadFrameySlides) {
       highlights.slice(0, 7).forEach((slide, i) => track.children[i].replaceWith(slide));
     } else {
       track.replaceChildren(...highlights);
-      track.scrollLeft = highlightIndex * track.clientWidth;
+      track.scrollLeft = (highlightIndex - highlightRanges[highlightSection][0]) * track.clientWidth;
     }
     setHighlightIndex(highlightIndex);
   }
@@ -585,7 +626,6 @@
   function makeTrackPlayer(active, box) {
     const player = element("section", undefined, "season-track-player hidden");
     player.setAttribute("aria-label", "Track player");
-    box.classList.add("season-game-with-player");
     box.append(player);
     const stop = () => {
       player.replaceChildren();
@@ -622,7 +662,6 @@
           player.replaceChildren(heading, close, iframe, open);
           player.classList.remove("hidden");
           stopActiveTrack = stop;
-          player.scrollIntoView({ behavior: "smooth", block: "nearest" });
         });
         return button;
       }
@@ -704,7 +743,7 @@
     return picker;
   }
 
-  function bracketView(game, current, playback) {
+  function bracketView(game, currentMatches, playback) {
     const bracket = element("div", undefined, "season-bracket");
     bracket.tabIndex = 0;
     bracket.setAttribute("role", "region");
@@ -732,12 +771,14 @@
       for (const match of visible) {
         const row = element("li", undefined, "season-bracket-match");
         nodes.set(match.id, row);
-        if (match.id === current?.id) row.classList.add("season-bracket-current");
+        const isCurrent = currentMatches.some((current) => match.id === current.id);
+        if (isCurrent) row.classList.add("season-bracket-current");
         for (const [index, slot] of [match.first, match.second].entries()) {
           const participant = slot === null ? (match.bye && index === 1 ? "Bye" : "To be decided") : name(game.candidates[slot]);
-          const won = slot !== null && match.winner === slot;
+          const won = !isCurrent && slot !== null && match.winner === slot;
+          const picked = slot !== null && currentUser?.email && match.votes?.[currentUser.email] === game.candidates[slot]?.id;
           const entry = element("div", undefined, won ? "season-bracket-winner" : "");
-          entry.append(element("span", `${participant}${won ? (match.bye ? " · advances" : " · winner") : ""}`));
+          entry.append(element("span", `${participant}${won ? (match.bye ? " · advances" : " · winner") : ""}${picked ? " · Your vote" : ""}`));
           if (playback && slot !== null) entry.append(playback(game.candidates[slot]));
           row.append(entry);
         }
@@ -760,7 +801,7 @@
       if (!bounds.width || !bounds.height) return;
       lines.setAttribute("viewBox", `0 0 ${bounds.width} ${bounds.height}`);
       for (const match of game.matches) {
-        if (match.winner === null) continue;
+        if (match.winner === null || currentMatches.some((current) => current.id === match.id)) continue;
         const parent = game.matches.find((item) => item.round === match.round + 1 &&
           (item.first === match.winner || item.second === match.winner));
         if (!parent) continue;
@@ -879,7 +920,8 @@
         return;
       }
       flow?.update(type, game.complete === true);
-      const match = SeasonCore.currentBracketMatch(game);
+      const currentMatches = game.format === "single-elimination-v4"
+        ? SeasonCore.editableRoundMatches(game) : SeasonCore.currentBracketMatches(game);
       if (game.format !== "single-elimination-v4") {
         body.append(element("p", "Previous bracket format. Reset to use round-by-round exclusions.", "season-note"));
       } else {
@@ -935,49 +977,135 @@
               button.disabled = false;
             }
           }, undefined, playback?.control));
-      } else if (!match) {
+      } else if (!currentMatches.length) {
         body.append(element("p", "This bracket has no available matchup.", "season-note"));
       } else {
-        const completed = game.matches.filter((item) => item.complete && !item.bye).length;
-        const total = game.format === "single-elimination-v4" ? game.matches.length :
-          game.candidates.length - (game.excludedIds?.length || 0) - 1;
-        body.append(element("p", `Match ${completed + 1} of ${total} · ${Object.keys(match.votes).length}/${game.voters.length} voted`));
-        if (match.tied) body.append(element("p", `Tie: vote again (attempt ${match.attempt}).`, "season-note"));
         if (!game.voters.includes(currentUser?.email)) body.append(element("p", "Only the season's participants can vote.", "season-note"));
-        if (match.votes[currentUser?.email]) body.append(element("p", "Your vote is recorded. Waiting for the others.", "season-note"));
-        for (const index of [match.first, match.second]) {
-          const candidate = game.candidates[index];
-          const vote = element("button", `${name(candidate)} · ${monthLabel(candidate.monthKey)}`, "season-choice");
-          vote.disabled = !game.voters.includes(currentUser?.email) || Boolean(match.votes[currentUser?.email]);
-          vote.addEventListener("click", async () => {
-            vote.disabled = true;
+        const roundMatches = game.matches.filter((item) => item.round === currentMatches[0].round && !item.bye);
+        body.append(element("p", game.format === "single-elimination-v4"
+          ? `Round ${currentMatches[0].round + 1} · ${currentMatches.filter((item) => game.voters.every((voter) => item.votes[voter])).length}/${roundMatches.length} matches fully voted`
+          : `Round ${currentMatches[0].round + 1} · ${roundMatches.filter((item) => item.complete).length}/${roundMatches.length} matches decided`, "season-note"));
+        for (const match of currentMatches) {
+          body.append(element("h5", `Match ${roundMatches.indexOf(match) + 1} of ${roundMatches.length} · ${Object.keys(match.votes).length}/${game.voters.length} voted`, "season-match-heading"));
+          if (match.tied && !game.voters.every((voter) => match.votes[voter])) {
+            body.append(element("p", `Tie: vote again (attempt ${match.attempt}).`, "season-note"));
+          }
+          const ownVote = match.votes[currentUser?.email];
+          if (ownVote) {
+            const picked = game.candidates.find((candidate) => candidate.id === ownVote);
+            body.append(element("p", picked ? `You picked: ${name(picked)}` : "Your recorded choice is unavailable.", "season-note"));
+          }
+          for (const index of [match.first, match.second]) {
+            const candidate = game.candidates[index];
+            const vote = element("button", `${name(candidate)} · ${monthLabel(candidate.monthKey)}`, "season-choice");
+            vote.disabled = !game.voters.includes(currentUser?.email) || Boolean(ownVote);
+            vote.setAttribute("aria-pressed", ownVote === candidate.id ? "true" : "false");
+            if (ownVote === candidate.id) vote.classList.add("season-choice-selected");
+            vote.addEventListener("click", async () => {
+              const email = currentUser?.email;
+              vote.disabled = true;
+              try {
+                const draw = Math.random();
+                await db.runTransaction(async (transaction) => {
+                  if (season !== active || currentUser?.email !== email) throw new Error("The season or signed-in user has changed.");
+                  if (flow) await flow.check(transaction, type);
+                  const fresh = await transaction.get(ref);
+                  if (!fresh.exists) throw new Error("This bracket no longer exists.");
+                  const current = fresh.data();
+                  const currentMatch = (current.format === "single-elimination-v4"
+                    ? SeasonCore.editableRoundMatches(current) : SeasonCore.currentBracketMatches(current)).find((item) => item.id === match.id);
+                  if (current.format !== game.format || (current.resetVersion ?? 0) !== (game.resetVersion ?? 0) ||
+                      !currentMatch || currentMatch.attempt !== match.attempt ||
+                      currentMatch.first !== match.first || currentMatch.second !== match.second) {
+                    throw new Error("This matchup has changed. Please vote again.");
+                  }
+                  transaction.set(ref, current.format === "single-elimination-v4"
+                    ? SeasonCore.editRoundVote(current, email, match.id, candidate.id)
+                    : SeasonCore.castBracketVote(current, email, candidate.id, () => draw, match.id));
+                });
+                $("seasonStatus").textContent = "Vote saved.";
+              } catch (error) {
+                report(error);
+                vote.disabled = false;
+              }
+            });
+            if (playback) {
+              const choice = element("div", undefined, "season-match-choice");
+              choice.append(vote, playback.control(candidate));
+              body.append(choice);
+            } else {
+              body.append(vote);
+            }
+          }
+          if (game.format === "single-elimination-v4" && ownVote && game.voters.includes(currentUser?.email)) {
+            const clear = element("button", "Reset my vote", "season-secondary season-reset-vote");
+            clear.type = "button";
+            clear.setAttribute("aria-label", `Reset my vote for match ${roundMatches.indexOf(match) + 1}`);
+            clear.addEventListener("click", async () => {
+              const email = currentUser?.email;
+              clear.disabled = true;
+              try {
+                await db.runTransaction(async (transaction) => {
+                  if (season !== active || currentUser?.email !== email) throw new Error("The season or signed-in user has changed.");
+                  if (flow) await flow.check(transaction, type);
+                  const fresh = await transaction.get(ref);
+                  if (!fresh.exists) throw new Error("This bracket no longer exists.");
+                  const current = fresh.data();
+                  const currentMatch = SeasonCore.editableRoundMatches(current).find((item) => item.id === match.id);
+                  if (current.format !== game.format || (current.revision ?? 0) !== (game.revision ?? 0) ||
+                      (current.resetVersion ?? 0) !== (game.resetVersion ?? 0) || !currentMatch ||
+                      currentMatch.attempt !== match.attempt || currentMatch.first !== match.first ||
+                      currentMatch.second !== match.second || currentMatch.votes[email] !== ownVote) {
+                    throw new Error("This matchup has changed. Review it before resetting your vote.");
+                  }
+                  transaction.set(ref, SeasonCore.editRoundVote(current, email, match.id, null));
+                });
+                $("seasonStatus").textContent = "Your vote was reset. You can choose again.";
+              } catch (error) {
+                report(error);
+                clear.disabled = false;
+              }
+            });
+            body.append(clear);
+          }
+        }
+        if (game.format === "single-elimination-v4") {
+          const advance = element("button", "Advance to next round", "season-secondary season-advance-round");
+          advance.type = "button";
+          const ready = game.voters.length > 0 && currentMatches.every((match) =>
+            game.voters.every((voter) => match.votes[voter]));
+          advance.disabled = !canManageSeason() || !ready;
+          advance.title = !canManageSeason() ? "Only moderators can advance the round." :
+            !ready ? "Everyone must vote in every match first." : "Decide this round's matches.";
+          advance.addEventListener("click", async () => {
+            const email = currentUser?.email;
+            advance.disabled = true;
             try {
-              const draw = Math.random();
+              let result;
               await db.runTransaction(async (transaction) => {
+                if (season !== active || currentUser?.email !== email || !canManageSeason()) {
+                  throw new Error("The season, signed-in user or moderator permission has changed.");
+                }
                 if (flow) await flow.check(transaction, type);
                 const fresh = await transaction.get(ref);
                 if (!fresh.exists) throw new Error("This bracket no longer exists.");
                 const current = fresh.data();
-                const currentMatch = SeasonCore.currentBracketMatch(current);
-                if ((current.resetVersion ?? 0) !== (game.resetVersion ?? 0) ||
-                    currentMatch?.id !== match.id || currentMatch.attempt !== match.attempt) {
-                  throw new Error("This matchup has changed. Please vote again.");
+                if (current.format !== game.format || (current.revision ?? 0) !== (game.revision ?? 0) ||
+                    (current.resetVersion ?? 0) !== (game.resetVersion ?? 0)) {
+                  throw new Error("The round has changed. Review it before advancing.");
                 }
-                transaction.set(ref, SeasonCore.castBracketVote(current, currentUser.email, candidate.id, () => draw));
+                result = SeasonCore.advanceBracketRound(current, email, isModerator);
+                transaction.set(ref, result);
               });
-              $("seasonStatus").textContent = "Vote saved.";
+              $("seasonStatus").textContent = result.complete ? "The Framey winner is decided." :
+                result.matches.some((match) => match.round === currentMatches[0].round && match.tied)
+                  ? "Tied matches need another vote." : "Round advanced.";
             } catch (error) {
               report(error);
-              vote.disabled = false;
+              advance.disabled = !canManageSeason() || !ready;
             }
           });
-          if (playback) {
-            const choice = element("div", undefined, "season-match-choice");
-            choice.append(vote, playback.control(candidate));
-            body.append(choice);
-          } else {
-            body.append(vote);
-          }
+          body.append(advance);
         }
       }
       const reset = element("button", "Reset bracket", "season-secondary season-reset-bracket");
@@ -1042,7 +1170,7 @@
         reset.addEventListener("click", () => reset.replaceWith(showPicker()));
         body.append(resetSelection ? showPicker() : reset);
       }
-      const bracket = bracketView(game, match, playback?.control);
+      const bracket = bracketView(game, currentMatches, playback?.control);
       body.append(bracket.node);
       disconnectBracket = bracket.connect();
     };
@@ -1242,6 +1370,7 @@
     const request = ++generation;
     stopListeners();
     season = null;
+    $("seasonSections").classList.add("hidden");
     $("seasonContent").classList.add("hidden");
     $("seasonStatus").textContent = "Loading season…";
     try {
@@ -1261,12 +1390,17 @@
         genres: SeasonDurations.summarizeGenres(albums),
         summary: SeasonCore.summarize(albums, getMonthKey(new Date())),
       };
-      highlightIndex = 0;
+      highlightIndexes.stats = 0;
+      highlightIndexes.awards = 6;
+      highlightSection = selectedSection === "games" ? "stats" : selectedSection;
+      highlightIndex = highlightIndexes[highlightSection];
       renderStats();
       const games = $("seasonGames");
       makeGameFlow(games);
       $("seasonPeriod").classList.add("hidden");
       $("seasonContent").classList.remove("hidden");
+      $("seasonSections").classList.remove("hidden");
+      selectSeasonSection(selectedSection);
       updateSeasonControls();
       $("seasonStatus").textContent = `${monthLabel(start)} – ${monthLabel(end)} · ${voters.length} season participants`;
       await fetchDurations();
@@ -1283,6 +1417,7 @@
     ++generation;
     stopListeners();
     season = null;
+    $("seasonSections").classList.add("hidden");
     $("seasonContent").classList.add("hidden");
     $("seasonPeriod").classList.remove("hidden");
     $("seasonStatus").textContent = "";
@@ -1297,7 +1432,7 @@
       report(new Error("The shared Frameys period is invalid."));
       return;
     }
-    sharedSeason = data;
+    setSharedSeason(data);
     if (!force && data.id === seenSharedStart) return;
     seenSharedStart = data.id;
     $("seasonStart").value = data.start;
@@ -1315,13 +1450,14 @@
         ++generation;
         stopListeners();
         season = null;
+        $("seasonSections").classList.add("hidden");
         $("seasonContent").classList.add("hidden");
       }
       sharedListener?.();
       sharedListener = null;
       sharedUser = null;
       seenSharedStart = null;
-      sharedSeason = null;
+      setSharedSeason(null);
       updateSeasonControls();
       return;
     }
@@ -1331,10 +1467,11 @@
       ++generation;
       stopListeners();
       season = null;
+      $("seasonSections").classList.add("hidden");
       $("seasonContent").classList.add("hidden");
     }
     seenSharedStart = null;
-    sharedSeason = null;
+    setSharedSeason(null);
     sharedUser = email;
     updateSeasonControls();
     sharedListener = db.collection("config").doc("frameySession").onSnapshot({ includeMetadataChanges: true }, (snapshot) => {
@@ -1342,11 +1479,12 @@
       if (snapshot.exists) {
         openSharedSeason(snapshot.data());
       } else if (sharedSeason) {
-        sharedSeason = null;
+        setSharedSeason(null);
         seenSharedStart = null;
         ++generation;
         stopListeners();
         season = null;
+        $("seasonSections").classList.add("hidden");
         $("seasonContent").classList.add("hidden");
         $("seasonPeriod").classList.add("hidden");
         $("seasonStatus").textContent = "Waiting for a moderator to start the season.";
@@ -1399,6 +1537,7 @@
       showSeasonPeriod();
     } else {
       $("seasonPeriod").classList.add("hidden");
+      $("seasonSections").classList.add("hidden");
       $("seasonContent").classList.add("hidden");
       $("seasonStatus").textContent = "Waiting for a moderator to start the season.";
     }
@@ -1412,11 +1551,15 @@
     }
   });
   $("seasonChangePeriod").addEventListener("click", showSeasonPeriod);
+  $("seasonStatsTab").addEventListener("click", () => selectSeasonSection("stats"));
+  $("seasonAwardsTab").addEventListener("click", () => selectSeasonSection("awards"));
+  $("seasonGamesTab").addEventListener("click", () => selectSeasonSection("games"));
   $("seasonClose").addEventListener("click", () => {
     ++generation;
     stopListeners();
     season = null;
     page.classList.add("hidden");
+    $("seasonToggle").focus();
   });
   $("signOutBtn").addEventListener("click", () => {
     ++generation;
@@ -1427,7 +1570,7 @@
     sharedListener = null;
     sharedUser = null;
     seenSharedStart = null;
-    sharedSeason = null;
+    setSharedSeason(null);
     updateSeasonControls();
   });
   $("seasonForm").addEventListener("submit", submitSeason);
@@ -1453,15 +1596,17 @@
   });
   $("seasonHighlights").addEventListener("scroll", (event) => {
     const track = event.currentTarget;
-    if (track.clientWidth) setHighlightIndex(Math.round(track.scrollLeft / track.clientWidth));
+    if (selectedSection !== "games" && track.clientWidth) {
+      setHighlightIndex(highlightRanges[highlightSection][0] + Math.round(track.scrollLeft / track.clientWidth));
+    }
   });
   $("seasonHighlights").addEventListener("keydown", (event) => {
     if (event.target !== event.currentTarget) return;
     const targets = {
       ArrowLeft: highlightIndex - 1,
       ArrowRight: highlightIndex + 1,
-      Home: 0,
-      End: highlightTitles.length - 1,
+      Home: highlightRanges[highlightSection][0],
+      End: highlightRanges[highlightSection][1] - 1,
     };
     if (Object.hasOwn(targets, event.key)) {
       event.preventDefault();

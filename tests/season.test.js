@@ -2,8 +2,9 @@ const test = require("node:test");
 const assert = require("node:assert/strict");
 const {
   summarize, rankAlbumScores, monthlyPlacementStats, monthlyPlacementLeaders, parseDuration, fetchYouTubeDurations, castVote, validMonth,
-  createBracketGame, createSelectedBracketGame, bracketSize, currentBracketMatch, castBracketVote,
-  createRoundBracketGame, excludeBracketEntrant, resetBracketGame, resetSelectedBracketGame, resetRoundBracketGame,
+  createBracketGame, createSelectedBracketGame, bracketSize, currentBracketMatch, currentBracketMatches, castBracketVote,
+  createRoundBracketGame, editableRoundMatches, editRoundVote, advanceBracketRound,
+  excludeBracketEntrant, resetBracketGame, resetSelectedBracketGame, resetRoundBracketGame,
 } = require("../season-core");
 
 const isModerator = (email) => email === "x" || email === "moderator";
@@ -196,6 +197,93 @@ test("a tied matchup is revoted before round exclusions are requested", () => {
   assert.equal(currentBracketMatch(game).tied, true);
   assert.equal(game.pendingRound, null);
   assert.equal(game.roundExclusions.length, 0);
+});
+
+test("voters can complete current-round matches in any order and resolve ties independently", () => {
+  const candidates = Array.from({ length: 10 }, (_, i) => ({ id: String(i) }));
+  let game = createRoundBracketGame(candidates, ["x", "y"], [], () => 0);
+  const matches = currentBracketMatches(game);
+  assert.equal(matches.length, 5);
+  const vote = (email, match, slot = "first") => {
+    game = castBracketVote(game, email, candidates[match[slot]].id, () => 0, match.id);
+  };
+  for (const match of [...matches].reverse()) vote("x", match);
+  assert.equal(currentBracketMatches(game).length, 5);
+  assert.throws(() => vote("x", matches[4]), /already voted/);
+  vote("y", matches[3]);
+  vote("y", matches[1], "second");
+  assert.equal(game.matches.find((match) => match.id === matches[1].id).tied, true);
+  for (const match of [matches[4], matches[2], matches[0]]) vote("y", match);
+  assert.equal(game.pendingRound, null);
+  assert.deepEqual(currentBracketMatches(game).map((match) => match.id), [matches[1].id]);
+  vote("x", matches[1]);
+  vote("y", matches[1]);
+  assert.equal(game.pendingRound, 1);
+  assert.equal(game.pendingEntrants.length, 5);
+  assert.throws(() => vote("x", matches[0]), /matchup has changed/);
+});
+
+test("moderators decide a fully voted round after voters can reset their own choices", () => {
+  const candidates = Array.from({ length: 4 }, (_, i) => ({ id: String(i) }));
+  let game = createRoundBracketGame(candidates, ["x", "y", "z"], [], () => 0);
+  const matches = editableRoundMatches(game);
+  assert.throws(() => advanceBracketRound(game, "y", isModerator), /moderators/);
+  assert.throws(() => advanceBracketRound(game, "x", isModerator), /Everyone must vote/);
+  assert.throws(() => editRoundVote(game, "outsider", matches[0].id, candidates[matches[0].first].id), /eligible/);
+  for (const match of matches) {
+    for (const voter of game.voters) game = editRoundVote(game, voter, match.id, candidates[match.first].id);
+  }
+  assert.equal(game.complete, false);
+  assert.equal(editableRoundMatches(game).length, 2);
+  assert.throws(() => editRoundVote(game, "x", matches[0].id, candidates[matches[0].second].id), /Reset your vote/);
+  game = editRoundVote(game, "x", matches[0].id, null);
+  assert.deepEqual(game.matches[0].votes, { y: candidates[matches[0].first].id, z: candidates[matches[0].first].id });
+  assert.throws(() => advanceBracketRound(game, "x", isModerator), /Everyone must vote/);
+  game = editRoundVote(game, "x", matches[0].id, candidates[matches[0].second].id);
+  game = advanceBracketRound(game, "x", isModerator);
+  assert.equal(editableRoundMatches(game).length, 1);
+  assert.equal(game.matches[0].winner, matches[0].first);
+  assert.throws(() => editRoundVote(game, "x", matches[0].id, null), /matchup has changed/i);
+  const final = editableRoundMatches(game)[0];
+  for (const voter of game.voters) game = editRoundVote(game, voter, final.id, candidates[final.first].id);
+  assert.equal(game.complete, false);
+  game = advanceBracketRound(game, "x", isModerator);
+  assert.equal(game.complete, true);
+});
+
+test("moderator advancement resets only ties and preserves already finalized current-round votes", () => {
+  const candidates = Array.from({ length: 4 }, (_, i) => ({ id: String(i) }));
+  let game = createRoundBracketGame(candidates, ["x", "y"], [], () => 0);
+  const [first, second] = editableRoundMatches(game);
+  game = castBracketVote(game, "x", candidates[first.first].id, () => 0, first.id);
+  game = castBracketVote(game, "y", candidates[first.first].id, () => 0, first.id);
+  assert.equal(game.matches[0].complete, true);
+  game = editRoundVote(game, "x", second.id, candidates[second.first].id);
+  game = editRoundVote(game, "y", second.id, candidates[second.second].id);
+  game = advanceBracketRound(game, "x", isModerator);
+  assert.deepEqual(game.matches[0].votes, { x: candidates[first.first].id, y: candidates[first.first].id });
+  assert.equal(game.matches[0].complete, false);
+  assert.deepEqual(game.matches[1].votes, {});
+  assert.equal(game.matches[1].attempt, 2);
+  assert.equal(game.matches[1].tied, true);
+  assert.throws(() => advanceBracketRound(game, "x", isModerator), /Everyone must vote/);
+  game = editRoundVote(game, "x", second.id, candidates[second.first].id);
+  game = editRoundVote(game, "y", second.id, candidates[second.first].id);
+  game = advanceBracketRound(game, "x", isModerator);
+  assert.equal(editableRoundMatches(game)[0].round, 1);
+});
+
+test("moderator advancement requests an exclusion for an odd next round", () => {
+  const candidates = Array.from({ length: 10 }, (_, i) => ({ id: String(i) }));
+  let game = createRoundBracketGame(candidates, ["x", "y", "z"], [], () => 0);
+  for (const match of editableRoundMatches(game)) {
+    for (const voter of game.voters) game = editRoundVote(game, voter, match.id, candidates[match.first].id);
+  }
+  game = advanceBracketRound(game, "moderator", isModerator);
+  assert.equal(game.pendingRound, 1);
+  assert.equal(game.pendingEntrants.length, 5);
+  game = excludeBracketEntrant(game, "x", candidates[game.pendingEntrants[0]].id);
+  assert.equal(editableRoundMatches(game).length, 2);
 });
 
 test("converting a v3 bracket restores all candidates and uses round-based exclusions", () => {

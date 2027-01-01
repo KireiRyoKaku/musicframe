@@ -504,14 +504,102 @@
     };
   }
 
-  function currentBracketMatch(game) {
-    return game.matches.find((match) => !match.complete && match.first !== null && match.second !== null) || null;
+  function currentBracketMatches(game) {
+    const available = game.matches.filter((match) => !match.complete && match.first !== null && match.second !== null);
+    if (!available.length) return [];
+    const round = Math.min(...available.map((match) => match.round));
+    return available.filter((match) => match.round === round);
   }
 
-  function castBracketVote(game, email, candidateId, random = Math.random) {
+  function currentBracketMatch(game) {
+    return currentBracketMatches(game)[0] || null;
+  }
+
+  function editableRoundMatches(game) {
+    if (game.format !== "single-elimination-v4" || game.complete || game.pendingRound !== null) return [];
+    const current = currentBracketMatches(game)[0];
+    if (!current) return [];
+    return game.matches.filter((match) =>
+      match.round === current.round && !match.bye && match.first !== null && match.second !== null);
+  }
+
+  function editRoundVote(game, email, matchId, candidateId) {
+    if (!game.voters.includes(email)) throw new Error("You are not an eligible voter in this game.");
+    const current = editableRoundMatches(game).find((match) => match.id === matchId);
+    if (!current) throw new Error("This matchup has changed. Please review the current round.");
+    const candidates = [game.candidates[current.first], game.candidates[current.second]];
+    if (candidateId !== null && !candidates.some((candidate) => candidate?.id === candidateId)) {
+      throw new Error("This matchup has changed. Please review the current round.");
+    }
+    if (candidateId === null && !current.votes[email]) throw new Error("You have no vote to reset in this matchup.");
+    if (candidateId !== null && current.votes[email]) throw new Error("Reset your vote before choosing again.");
+    const matches = game.matches.map((match) => {
+      const copy = { ...match, votes: { ...match.votes } };
+      if (match.round === current.round && !match.bye) {
+        copy.complete = false;
+        copy.winner = null;
+      }
+      if (match.id === current.id) {
+        if (candidateId === null) delete copy.votes[email];
+        else copy.votes[email] = candidateId;
+      }
+      return copy;
+    });
+    return { ...game, matches, revision: nextBracketCounter(game.revision) };
+  }
+
+  function advanceBracketRound(game, email, isModerator) {
+    if (!email || typeof isModerator !== "function" || !isModerator(email)) {
+      throw new Error("Only moderators can advance the round.");
+    }
+    const round = editableRoundMatches(game);
+    if (!round.length) throw new Error("There is no round ready to advance.");
+    if (!game.voters.length || round.some((match) => {
+      const ids = [game.candidates[match.first]?.id, game.candidates[match.second]?.id];
+      return ids.some((id) => !id) || game.voters.some((voter) => !ids.includes(match.votes[voter]));
+    })) {
+      throw new Error("Everyone must vote in every match before the round can advance.");
+    }
+    const tiedIds = new Set(round.filter((match) =>
+      game.voters.filter((voter) => match.votes[voter] === game.candidates[match.first].id).length * 2 === game.voters.length)
+      .map((match) => match.id));
+    const matches = game.matches.map((match) => {
+      const copy = { ...match, votes: { ...match.votes } };
+      if (match.round !== round[0].round || match.bye) return copy;
+      copy.complete = false;
+      copy.winner = null;
+      if (tiedIds.has(match.id)) {
+        copy.votes = {};
+        copy.attempt++;
+        copy.tied = true;
+      } else {
+        copy.tied = false;
+        if (tiedIds.size) return copy;
+        const firstId = game.candidates[match.first].id;
+        const firstVotes = game.voters.filter((voter) => match.votes[voter] === firstId).length;
+        copy.winner = firstVotes * 2 > game.voters.length ? match.first : match.second;
+        copy.complete = true;
+      }
+      return copy;
+    });
+    const revision = nextBracketCounter(game.revision);
+    if (tiedIds.size) return { ...game, matches, revision };
+    const winners = matches.filter((match) => match.round === round[0].round).map((match) => match.winner);
+    const nextRound = round[0].round + 1;
+    if (!matches.some((match) => match.round === nextRound)) return { ...game, matches, revision, complete: true };
+    if (winners.length % 2) {
+      return { ...game, matches, revision, pendingRound: nextRound, pendingEntrants: winners };
+    }
+    assignBracketRound(matches, nextRound, winners, -1);
+    return { ...game, matches, revision };
+  }
+
+  function castBracketVote(game, email, candidateId, random = Math.random, matchId = null) {
     if (!game.voters.includes(email)) throw new Error("You are not an eligible voter in this game.");
     if (game.complete) throw new Error("This game has already finished.");
-    const current = currentBracketMatch(game);
+    const available = currentBracketMatches(game);
+    const current = matchId === null ? available[0] : available.find((match) => match.id === matchId);
+    if (!current && matchId !== null) throw new Error("This matchup has changed. Please vote again.");
     if (!current) throw new Error("The bracket has no available matchup.");
     const first = game.candidates[current.first];
     const second = game.candidates[current.second];
@@ -562,7 +650,8 @@
   return {
     validMonth, ratingValues, rankAlbumScores, monthlyPlacementStats, monthlyPlacementLeaders, summarize, parseDuration, fetchYouTubeDurations,
     castVote, createBracketGame, createSelectedBracketGame, createRoundBracketGame, bracketSize,
-    currentBracketMatch, castBracketVote, excludeBracketEntrant, resetBracketGame, resetSelectedBracketGame,
+    currentBracketMatch, currentBracketMatches, editableRoundMatches, editRoundVote, advanceBracketRound,
+    castBracketVote, excludeBracketEntrant, resetBracketGame, resetSelectedBracketGame,
     resetRoundBracketGame,
   };
 });

@@ -4,7 +4,7 @@
     <meta charset="UTF-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1.0" />
     <title>Musicframe - Monthly Music Reviews</title>
-    <link rel="stylesheet" href="styles.css?v=73" />
+    <link rel="stylesheet" href="styles.css?v=78" />
 
     <!-- Firebase SDK -->
     <script src="https://www.gstatic.com/firebasejs/10.7.1/firebase-app-compat.js"></script>
@@ -143,8 +143,19 @@
         </div>
         <section id="seasonPage" class="season-page hidden" aria-label="Season statistics">
           <div class="season-heading">
-            <div><p class="season-eyebrow">MUSICFRAME AWARDS</p><h2>Season statistics</h2></div>
-            <button type="button" class="season-secondary" id="seasonClose">Back to month</button>
+            <div class="season-heading-row">
+              <div>
+                <p class="season-eyebrow">MUSICFRAME AWARDS</p>
+                <h2>Season statistics and awards</h2>
+                <p id="seasonActivePeriod" class="season-note" aria-live="polite"></p>
+              </div>
+              <button type="button" class="season-secondary" id="seasonClose" aria-label="Close season statistics and awards">✕ Close</button>
+            </div>
+            <nav id="seasonSections" class="season-sections hidden" aria-label="Season sections">
+              <button type="button" id="seasonStatsTab" aria-controls="seasonHighlightsPanel" aria-pressed="true">📊 Stats</button>
+              <button type="button" id="seasonAwardsTab" aria-controls="seasonHighlightsPanel" aria-pressed="false">🏆 Awards</button>
+              <button type="button" id="seasonGamesTab" aria-controls="seasonGamesPanel" aria-pressed="false">🎮 Games</button>
+            </nav>
           </div>
           <div id="seasonPeriod" class="season-period">
             <h3>Choose the season</h3>
@@ -158,9 +169,9 @@
           <p id="seasonStatus" class="season-note" role="status"></p>
           <div id="seasonContent" class="hidden">
             <button type="button" class="season-secondary hidden" id="seasonChangePeriod">Change period</button>
-            <section class="season-highlights" aria-label="Season highlights" aria-roledescription="carousel">
+            <section id="seasonHighlightsPanel" class="season-highlights" aria-label="Season statistics" aria-roledescription="carousel">
               <div class="season-highlights-header">
-                <p class="season-eyebrow">SEASON HIGHLIGHTS</p>
+                <p id="seasonHighlightsLabel" class="season-eyebrow">SEASON STATISTICS</p>
                 <span id="seasonHighlightPosition" aria-live="polite"></span>
               </div>
               <div id="seasonHighlights" class="season-highlights-track" tabindex="0" aria-label="Season highlights. Scroll or use the arrow keys to navigate."></div>
@@ -184,11 +195,11 @@
               <p class="season-note">Swipe, scroll horizontally, or use the arrows to explore.</p>
             </section>
             <div id="seasonGenreTooltip" class="season-genre-tooltip hidden" role="tooltip"></div>
-            <div class="season-panel">
+            <section id="seasonGamesPanel" class="season-panel hidden" aria-label="Framey games">
               <h3>Framey games</h3>
-              <p class="season-note">Monthly highest-rated albums (including ties), favorite tracks and least-favorite tracks compete in separate single-elimination brackets. When a round has an odd number of entries, an eligible participant chooses one to eliminate; everyone else plays. Vote on one matchup at a time; ties trigger a new vote. Drawing freezes the candidates and voters.</p>
+              <p class="season-note">Monthly highest-rated albums (including ties), favorite tracks and least-favorite tracks compete in separate single-elimination brackets. When a round has an odd number of entries, an eligible participant chooses one to eliminate; everyone else plays. Vote on every matchup and change your vote before a moderator advances the round. Tied matches are voted on again. Drawing freezes the candidates and voters.</p>
               <div id="seasonGames" class="season-games"></div>
-            </div>
+            </section>
           </div>
         </section>
 
@@ -955,8 +966,8 @@
 
     <script src="cover-art.js?v=1"></script>
     <script src="script.js?v=8"></script>
-    <script src="season-core.js?v=23"></script>
+    <script src="season-core.js?v=25"></script>
     <script src="season-durations.js?v=6"></script>
-    <script src="season.js?v=44"></script>
+    <script src="season.js?v=49"></script>
   </body>
 </html>
