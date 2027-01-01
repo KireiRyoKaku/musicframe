@@ -3871,26 +3871,27 @@ function updateAlbums(albums) {
     // Check if current user is a moderator
     const userIsModerator = currentUser && isModerator(currentUser.email);
 
-    // Add buttons for user's own album OR if user is a moderator
-    if (identitiesRevealed && (isUserAlbum || userIsModerator)) {
-      // Show delete button if: (album not locked) OR (user is moderator)
-      if (!album.locked || userIsModerator) {
-        const deleteBtn = document.createElement("button");
-        deleteBtn.className = "delete-album-btn";
-        deleteBtn.textContent = "✕";
-        deleteBtn.title =
-          userIsModerator && !isUserAlbum
-            ? "Delete album (Moderator)"
-            : "Delete your album";
-        deleteBtn.addEventListener("click", async (e) => {
-          e.stopPropagation();
-          console.log("Delete button clicked for album:", album.id);
-          await deleteAlbum(album.id);
-        });
-        card.appendChild(deleteBtn);
-      }
+    if (
+      (isUserAlbum || (identitiesRevealed && userIsModerator)) &&
+      (!album.locked || userIsModerator)
+    ) {
+      const deleteBtn = document.createElement("button");
+      deleteBtn.className = "delete-album-btn";
+      deleteBtn.textContent = "✕";
+      deleteBtn.title =
+        userIsModerator && !isUserAlbum
+          ? "Delete album (Moderator)"
+          : "Delete your album";
+      deleteBtn.addEventListener("click", async (e) => {
+        e.stopPropagation();
+        console.log("Delete button clicked for album:", album.id);
+        await deleteAlbum(album.id);
+      });
+      card.appendChild(deleteBtn);
+    }
 
-      // Only show lock and edit buttons for user's own album
+    // Add other buttons for user's own album once identities are revealed
+    if (identitiesRevealed && (isUserAlbum || userIsModerator)) {
       if (isUserAlbum) {
         const editBtn = document.createElement("button");
         editBtn.className = "edit-btn";
