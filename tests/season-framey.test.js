@@ -4,6 +4,7 @@ const fs = require("node:fs");
 const vm = require("node:vm");
 const SeasonCore = require("../season-core");
 const SeasonDurations = require("../season-durations");
+const loadAlbumCover = require("../cover-art");
 
 class Node {
   constructor() {
@@ -75,7 +76,7 @@ class Node {
   get parentNode() { return this.parent || null; }
 }
 
-function createFrameys(albums, reducedMotion = false, db = null) {
+function createFrameys(albums, reducedMotion = false, db = null, participants = []) {
   const nodes = new Map();
   const timers = new Map();
   const errors = [];
@@ -98,13 +99,14 @@ function createFrameys(albums, reducedMotion = false, db = null) {
     dispatchEvent(event) { documentHandlers.get(event.type)?.forEach((callback) => callback(event)); },
   };
   const context = {
-    document, SeasonCore, SeasonDurations, db,
+    document, SeasonCore, SeasonDurations, loadAlbumCover, db, URL,
     console: { error: (...args) => errors.push(args), warn: (...args) => console.warn(...args) },
     currentUser: { email: "x" },
     auth: { currentUser: { email: "x" }, onAuthStateChanged(callback) { this.callback = callback; } },
     isModerator: (email) => moderators.has(email),
     isTrackPreviewMode: () => false,
     getMonthKey: () => "2026-12",
+    extractYouTubeVideoId: (url) => url.match(/(?:youtu\.be\/|[?&]v=)([a-zA-Z0-9_-]{11})/)?.[1] || "",
     window: { addEventListener() {}, removeEventListener() {}, matchMedia: () => ({ matches: reducedMotion }) },
     setTimeout(callback, delay) {
       const id = ++nextTimer;
@@ -125,7 +127,7 @@ function createFrameys(albums, reducedMotion = false, db = null) {
       "  globalThis.testHooks = { setSeason(value) { season = value; }, renderStats, makeBracketGame, makeLegacyGame, makeGameFlow };\n  function stopListeners() {");
   vm.runInContext(source, context);
   context.testHooks.setSeason({
-    start: "2025-11", end: "2025-11", albums, participants: [], voters: ["x", "y"], durations: new Map(), frameyTimers: [],
+    start: "2025-11", end: "2025-11", albums, participants, voters: ["x", "y"], durations: new Map(), frameyTimers: [],
     summary: SeasonCore.summarize(albums, "2026-12"),
     genres: SeasonDurations.summarizeGenres(albums),
   });
@@ -136,6 +138,54 @@ function createFrameys(albums, reducedMotion = false, db = null) {
 function rated(id, title, rating) {
   return { id, title, monthKey: "2025-11", albumRatings: { user: rating } };
 }
+
+test("season covers retry YouTube artwork and fall back to the first track", () => {
+  const album = {
+    ...rated("a", "Album", 9),
+    coverUrl: "https://i.ytimg.com/vi/cover/maxresdefault.jpg",
+    tracks: [{ videoId: "track" }],
+  };
+  const app = createFrameys([album]);
+  const highlights = app.nodes.get("seasonHighlights");
+  const collage = highlights.children[0].querySelector(".season-album-collage-cover");
+  const framey = highlights.children[9].querySelector(".season-result-cover");
+  for (const cover of [collage, framey]) {
+    const image = cover.children[0];
+    assert.equal(image.src, album.coverUrl);
+    assert.notEqual(image.loading, "lazy");
+    for (const quality of ["sddefault", "hqdefault", "mqdefault", "default"]) {
+      image.handlers.error();
+      assert.equal(image.src, `https://i.ytimg.com/vi/cover/${quality}.jpg`);
+    }
+    image.handlers.error();
+    assert.equal(image.src, "https://i.ytimg.com/vi/track/hqdefault.jpg");
+  }
+});
+
+test("season covers use a track image when no cover URL exists", () => {
+  const app = createFrameys([
+    { ...rated("a", "Album", 9), tracks: [{ videoId: "track" }] },
+    rated("b", "No artwork", 8),
+  ]);
+  const covers = app.nodes.get("seasonHighlights").children[0]
+    .descendants().filter((node) => node.classList.contains("season-album-collage-cover"));
+  assert.equal(covers[0].children[0].src, "https://i.ytimg.com/vi/track/hqdefault.jpg");
+  assert.equal(covers[1].children.length, 0);
+});
+
+test("an expired non-YouTube cover falls back to the track and then a placeholder", () => {
+  const app = createFrameys([{
+    ...rated("a", "Album", 9),
+    coverUrl: "https://example.test/expired.jpg",
+    tracks: [{ videoId: "track" }],
+  }]);
+  const cover = app.nodes.get("seasonHighlights").children[0].querySelector(".season-album-collage-cover");
+  const image = cover.children[0];
+  image.handlers.error();
+  assert.equal(image.src, "https://i.ytimg.com/vi/track/hqdefault.jpg");
+  image.handlers.error();
+  assert.equal(cover.children.length, 0);
+});
 
 function mockDatabase(entries = []) {
   const documents = new Map(entries);
@@ -203,23 +253,211 @@ function selectExclusions(picker, indexes) {
   return inputs;
 }
 
+test("track bracket playback is independent of selection and votes", async () => {
+  const album = {
+    ...rated("album", "Album", 9),
+    tracks: [
+      { position: 1, title: "First", videoId: "abc123DEF45" },
+      { position: 2, title: "Second", linkUrl: "https://example.test/track" },
+      { position: 3, title: "Third", linkUrl: "javascript:alert(1)" },
+    ],
+    trackRatings: {
+      a: { favorite: "1-First" },
+      b: { favorite: "2-Second" },
+      c: { favorite: "3-Third" },
+    },
+  };
+  const { db, documents, subscribers, snapshot } = mockDatabase();
+  const app = createFrameys([album], false, db);
+  const container = new Node();
+  app.makeBracketGame("favorites", container);
+  const box = container.children[0];
+  const body = box.children[1];
+  const player = box.children[2];
+  const picker = body.querySelector(".season-exclusion-picker");
+  const controls = picker.descendants().filter((node) => node.classList.contains("season-track-play"));
+  assert.equal(controls.length, 3);
+  assert.equal(controls[1].href, "https://example.test/track");
+  assert.equal(controls[1].target, "_blank");
+  assert.equal(controls[2].disabled, true);
+  controls[0].click();
+  assert.ok(!player.classList.contains("hidden"));
+  assert.equal(player.children[2].src, "https://www.youtube.com/embed/abc123DEF45?autoplay=1&playsinline=1&rel=0");
+  assert.equal(documents.size, 0);
+  assert.ok(picker.descendants().filter((node) => node.type === "checkbox").every((node) => !node.checked));
+  selectExclusions(picker, [2]);
+  await drawButton(body).click();
+  const key = "2025-11_2025-11_favorites_bracket";
+  const game = documents.get(key);
+  const matchup = body.descendants().filter((node) => node.classList.contains("season-match-choice"));
+  assert.equal(matchup.length, 2);
+  const bracket = body.querySelector(".season-bracket");
+  assert.equal(bracket.descendants().filter((node) => node.classList.contains("season-track-play")).length, 2);
+  const first = matchup.find((row) => row.children[0].textContent.includes("First"));
+  first.children[1].click();
+  const iframe = player.children[2];
+  await first.children[0].click();
+  assert.equal(player.children[2], iframe);
+  assert.equal(Object.keys(SeasonCore.currentBracketMatch(documents.get(key)).votes).length, 1);
+  subscribers.get(key)(snapshot(key));
+  assert.equal(player.children[2], iframe);
+  player.children[1].click();
+  assert.ok(player.classList.contains("hidden"));
+  assert.equal(player.children.length, 0);
+  assert.equal(game.candidates.length, 3);
+});
+
+test("old track games resolve YouTube links without changing saved candidates", () => {
+  const album = {
+    ...rated("album", "Album", 9),
+    tracks: [{ position: 1, title: "First", url: "https://youtu.be/abc123DEF45" }],
+    trackRatings: { a: { leastFavorite: "1-First" } },
+  };
+  const candidate = SeasonCore.summarize([album], "2026-12").worstCandidates[0];
+  const key = "2025-11_2025-11_worst";
+  const previous = { candidates: [candidate, { ...candidate, id: "missing" }], voters: ["x", "y"],
+    champion: 0, next: 1, votes: {}, eliminated: [], round: 1, tied: false, complete: false };
+  const { db, documents } = mockDatabase([[key, previous]]);
+  const app = createFrameys([album], false, db);
+  const container = new Node();
+  app.makeLegacyGame("worst", container);
+  const box = container.children[0];
+  const controls = box.children[1].descendants().filter((node) => node.classList.contains("season-track-play"));
+  controls[0].click();
+  assert.equal(box.children[2].children[2].src, "https://www.youtube.com/embed/abc123DEF45?autoplay=1&playsinline=1&rel=0");
+  assert.equal(controls[1].disabled, true);
+  assert.equal(documents.get(key), previous);
+  app.nodes.get("seasonClose").click();
+  assert.equal(box.children[2].children.length, 0);
+});
+
+test("playing another bracket entry replaces the player and closing the season stops it", async () => {
+  const album = {
+    ...rated("album", "Album", 9),
+    tracks: [
+      { position: 1, title: "First", videoId: "abc123DEF45" },
+      { position: 2, title: "Second", videoId: "xyz987DEF45" },
+    ],
+    trackRatings: { a: { favorite: "1-First" }, b: { favorite: "2-Second" } },
+  };
+  const { db } = mockDatabase();
+  const app = createFrameys([album], false, db);
+  const container = new Node();
+  app.makeBracketGame("favorites", container);
+  const box = container.children[0];
+  const body = box.children[1];
+  const player = box.children[2];
+  await drawButton(body).click();
+  const bracket = body.querySelector(".season-bracket");
+  const controls = bracket.descendants().filter((node) => node.classList.contains("season-track-play"));
+  controls[0].click();
+  const first = player.children[2];
+  controls[1].click();
+  assert.notEqual(player.children[2], first);
+  assert.notEqual(player.children[2].src, first.src);
+  app.nodes.get("seasonClose").click();
+  assert.equal(player.children.length, 0);
+  assert.ok(player.classList.contains("hidden"));
+});
+
+test("reveals the first-place award before the other monthly placement statistics", () => {
+  const app = createFrameys([
+    { ...rated("a", "Alpha", 9), addedBy: "a", addedByName: "Alice" },
+    { ...rated("b", "Beta", 9), addedBy: "b", addedByName: "Bob" },
+    { ...rated("c", "Charlie", 7), addedBy: "c", addedByName: "Carol" },
+    { ...rated("d", "Delta", 5), addedBy: "d", addedByName: "Dave" },
+  ], false, null, [
+    { email: "a", name: "Alice", picture: "https://example.test/alice.png", monthKey: "2025-11" },
+    { email: "b", name: "Bob", monthKey: "2025-11" },
+    { email: "c", name: "Carol", monthKey: "2025-11" },
+    { email: "d", name: "Dave", monthKey: "2025-11" },
+    { email: "e", name: "Eve", monthKey: "2025-11" },
+    { email: "hidden", name: "Hidden", monthKey: "2027-01" },
+  ]);
+  const slide = app.nodes.get("seasonHighlights").children[10];
+  assert.equal(slide.children[0].children[0].textContent, "Monthly placement leader");
+  const [nominees, button, status, results] = slide.children[1].children;
+  assert.deepEqual(nominees.children.map((row) => row.children[1].children[0].textContent), ["Alice", "Bob", "Carol", "Dave", "Eve"]);
+  assert.equal(nominees.children[0].children[0].children[0].src, "https://example.test/alice.png");
+  nominees.children[0].children[0].children[0].handlers.error();
+  assert.equal(nominees.children[0].children[0].children[0].textContent, "*");
+  assert.equal(nominees.children[1].children[0].children[0].textContent, "*");
+  assert.ok(results.classList.contains("hidden"));
+  button.click();
+  assert.ok(nominees.classList.contains("season-framey-concealing"));
+  [...app.timers.values()].find(({ delay }) => delay === 400).callback();
+  assert.equal(nominees.children[0].children[1].children[0].textContent, "Alice");
+  assert.ok(nominees.classList.contains("season-framey-revealing"));
+  assert.ok(results.classList.contains("hidden"));
+  [...app.timers.values()].find(({ delay }) => delay === 2600).callback();
+  assert.ok(nominees.classList.contains("season-framey-unblur"));
+  [...app.timers.values()].find(({ delay }) => delay === 4100).callback();
+  assert.ok(nominees.classList.contains("hidden"));
+  assert.ok(!results.classList.contains("hidden"));
+  const groups = results.children.slice(0, 3);
+  assert.deepEqual(groups.map((group) => group.children[0].textContent),
+    ["Most 1st places", "Most 2nd places", "Most 3rd places"]);
+  assert.deepEqual(groups.map((group) => group.descendants().filter((node) =>
+    node.classList.contains("season-placement-crown")).length), [2, 0, 0]);
+  assert.deepEqual(groups.map((group) => group.lastElementChild.textContent), ["1 album each", "1 album", "1 album"]);
+  const breakdown = results.children[3];
+  assert.equal(breakdown.children[0].textContent, "Placements by member");
+  const table = breakdown.children[1].children[0];
+  assert.deepEqual(table.children[0].children[0].children.map((cell) => cell.textContent), ["Member", "1st", "2nd", "3rd"]);
+  assert.deepEqual(table.children[1].children.map((row) => [
+    row.children[0].children[0].children[1].textContent,
+    ...row.children.slice(1).map((cell) => cell.textContent),
+  ]), [
+    ["Alice", "1", "0", "0"], ["Bob", "1", "0", "0"], ["Carol", "0", "1", "0"],
+    ["Dave", "0", "0", "1"], ["Eve", "0", "0", "0"],
+  ]);
+  assert.match(status.textContent, /Full results/);
+  app.renderStats();
+  assert.equal(app.nodes.get("seasonHighlights").children[10], slide);
+});
+
+test("placement award supports reduced motion and unavailable first-place results", () => {
+  const app = createFrameys([{ ...rated("a", "Alpha", 9), addedBy: "a", addedByName: "Alice" }], true);
+  const body = app.nodes.get("seasonHighlights").children[10].children[1];
+  body.children[1].click();
+  assert.ok(body.children[0].classList.contains("hidden"));
+  assert.ok(!body.children[3].classList.contains("hidden"));
+  assert.equal(app.timers.size, 0);
+  const empty = createFrameys([
+    rated("b", "Unattributed", 9),
+    { ...rated("c", "Second", 8), addedBy: "c", addedByName: "Carol" },
+  ]);
+  const emptyBody = empty.nodes.get("seasonHighlights").children[10].children[1];
+  assert.equal(emptyBody.children[0].textContent, "No qualifying first-place albums yet.");
+  assert.ok(!emptyBody.children[1].classList.contains("hidden"));
+  assert.equal(emptyBody.children[1].children[1].children[1].children[1].textContent, "Carol");
+});
+
 test("reveals tied winners in place after the animation and preserves it on rerender", () => {
   const app = createFrameys([rated("z", "Zulu", 9), rated("a", "Alpha", 9), rated("b", "Beta", 7), rated("c", "Charlie", 5)]);
   const track = app.nodes.get("seasonHighlights");
-  assert.equal(track.children.length, 10);
+  assert.equal(track.children.length, 11);
   const slide = track.children[9];
   const body = slide.children[1];
   const [contenders, button, status, results] = body.children;
   assert.ok(results.classList.contains("hidden"));
   assert.equal(contenders.children.length, 4);
+  vm.runInContext("Math.random = () => 0", app.context);
   button.click();
   assert.equal(track.children[9], slide);
   assert.equal(button.disabled, true);
   assert.equal(contenders.attributes["aria-hidden"], "true");
+  assert.ok(contenders.classList.contains("season-framey-concealing"));
+  assert.ok(!contenders.classList.contains("season-framey-revealing"));
+  assert.equal(contenders.children[3].children[1].children[0].textContent, "Zulu");
+  assert.deepEqual([...app.timers.values()].map(({ delay }) => delay), [400]);
+  [...app.timers.values()].find(({ delay }) => delay === 400).callback();
+  assert.ok(!contenders.classList.contains("season-framey-concealing"));
   assert.ok(contenders.classList.contains("season-framey-revealing"));
   assert.equal(contenders.children[0].children[1].children[0].textContent, "Zulu");
+  assert.match(contenders.children[0].children[0].animation.frames[0].transform, /translate\(200px, 0px\)/);
   assert.ok(contenders.children.every((row) => row.children[0].animation.options.duration === 2600));
-  assert.deepEqual([...app.timers.values()].map(({ delay }) => delay), [2600, 4100]);
+  assert.deepEqual([...app.timers.values()].map(({ delay }) => delay), [400, 2600, 4100]);
   app.renderStats();
   assert.equal(track.children[9], slide);
   [...app.timers.values()].find(({ delay }) => delay === 2600).callback();
@@ -597,7 +835,7 @@ test("games unlock in order and relock if an earlier bracket is reset", async ()
   const candidates = [rated("a", "Alpha", 9), rated("b", "Beta", 8)];
   const { db, documents, subscribers, snapshot } = mockDatabase();
   const app = createFrameys(candidates, false, db);
-  app.setSeason({ start: "2025-11", end: "2025-11", voters: ["x"],
+  app.setSeason({ start: "2025-11", end: "2025-11", voters: ["x"], albums: candidates,
     summary: { worstCandidates: candidates, favoriteCandidates: candidates, albumCandidates: candidates } });
   const container = new Node();
   app.makeGameFlow(container);

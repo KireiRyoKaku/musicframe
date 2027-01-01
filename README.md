@@ -11,7 +11,7 @@ A collaborative music review website with Google authentication and cloud-based 
 - **YouTube Music Integration**: Automatically search and add albums with cover art
 - **User Restrictions**: Only approved users can sign in (configurable)
 - **Monthly Navigation**: Browse through different months with arrow buttons
-- **Season Statistics and Frameys**: Compare albums and tracks over an editable month range and play shared voting games
+- **Season Statistics and Awards**: Compare albums and tracks over an editable month range and play shared voting games
 - **Avatar Display**: See profile pictures of all participants
 - **Album Grid**: Display album covers with titles and artists, clickable to YouTube Music
 - **One Album Per User**: Each participant can add one album per month
@@ -141,16 +141,22 @@ Then open: http://localhost:8000
 
 ## How It Works
 
-### Season statistics and Frameys
+### Season statistics and awards
 
-Open **Season statistics & Frameys** and choose inclusive start and end months.
+Open **Season statistics and awards** and choose inclusive start and end months.
 The highlights can be explored by swiping or scrolling horizontally,
 using the navigation buttons, or focusing the highlights and using arrow keys.
 After the season facts, the Frameys open with slides for the most mediocre,
 lowest-rated and highest-rated albums.
+The monthly placement leader award reveals who added the most first-place
+albums, followed by the leaders for first, second and third places. Monthly
+rankings use distinct average scores, share places for tied scores, and exclude
+unfinished current or future months. After the reveal, each eligible member's
+first-, second- and third-place album counts are shown.
 Each award presents its contenders alphabetically without scores. Select
 **Reveal winner** for an in-place animation, followed by the full results.
-The animation highlights one winner before the results reveal any ties. Rankings use the
+The contenders are concealed and shuffled before the animation highlights one winner,
+then the results reveal any ties. Rankings use the
 top three distinct means, or distances from 5 for the most mediocre award, and
 include all tied albums, so there may be more than three contenders.
 The results show each participant's avatar and visible album rating alongside
@@ -158,7 +164,9 @@ the average; participant names are available on hover. Reduced motion skips
 the animation and shows the results immediately.
 When tracks tie as most influential, all tied tracks are shown in the highlight.
 The album-count and listening-time highlights show a collage of season covers;
-albums without available artwork use a placeholder.
+unavailable cover URLs fall back to the first track's YouTube image when
+available, and albums without available artwork use a placeholder. Framey
+contenders and results display larger square covers like the album grid.
 The genre word cloud uses the supplied album genres included with the app.
 Larger words represent genres appearing on more season albums; an album can
 count for multiple genres. Albums without a matching supplied entry are
@@ -221,6 +229,9 @@ to eliminate if necessary and confirm its reset. The conversion clears votes,
 preserves the candidate and voter lists, and creates a new draw. Excluded
 entries and their rounds remain visible in the game.
 The mirrored bracket connects matchups only after their destinations are known.
+Track games offer play buttons in matchups, brackets and elimination choices.
+YouTube tracks play in an embedded player; other linked tracks open in a new tab.
+Tracks without a playable link are marked unavailable.
 
 Moderators can choose **Start Frameys for everyone**, select a period, and
 open it for all signed-in participants. The latest shared period is also opened
