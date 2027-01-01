@@ -7,7 +7,7 @@ A collaborative music review website with Google authentication and cloud-based 
 - **Google Sign-In**: Secure authentication with Google Identity Services
 - **Join Monthly Discussions**: Click to participate in each month's music review
 - **Firebase Cloud Storage**: Participants and albums synced across all users in real-time
-- **Private Album Attribution**: Participant identities and album ownership stay hidden until voting is complete; you can still delete your own unlocked album
+- **Private Album Attribution**: Participant identities and album ownership stay hidden until voting is complete; you can still edit, lock, or delete your own unlocked album
 - **YouTube Music Integration**: Automatically search and add albums with cover art
 - **User Restrictions**: Only approved users can sign in (configurable)
 - **Monthly Navigation**: Browse through different months with arrow buttons

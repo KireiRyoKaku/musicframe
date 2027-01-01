@@ -3834,45 +3834,42 @@ function updateAlbums(albums) {
       card.appendChild(deleteBtn);
     }
 
-    // Add other buttons for user's own album once identities are revealed
-    if (identitiesRevealed && (isUserAlbum || userIsModerator)) {
-      if (isUserAlbum) {
-        const editBtn = document.createElement("button");
-        editBtn.className = "edit-btn";
-        editBtn.textContent = "✎";
-        editBtn.title = "Edit album details";
-        editBtn.addEventListener("click", (e) => {
+    if (isUserAlbum) {
+      const editBtn = document.createElement("button");
+      editBtn.className = "edit-btn";
+      editBtn.textContent = "✎";
+      editBtn.title = "Edit album details";
+      editBtn.addEventListener("click", (e) => {
+        e.stopPropagation();
+        showEditLinksModal(album.id);
+      });
+      card.appendChild(editBtn);
+
+      const lockBtn = document.createElement("button");
+      lockBtn.className = "lock-btn" + (album.locked ? " locked" : "");
+      lockBtn.textContent = album.locked ? "🔒" : "🔓";
+
+      // If moderator and locked, allow unlock; otherwise show lock status
+      if (userIsModerator && album.locked) {
+        lockBtn.title = "Unlock your album (Moderator)";
+        lockBtn.addEventListener("click", (e) => {
           e.stopPropagation();
-          showEditLinksModal(album.id);
+          showUnlockConfirmModal(album.id);
         });
-        card.appendChild(editBtn);
-
-        const lockBtn = document.createElement("button");
-        lockBtn.className = "lock-btn" + (album.locked ? " locked" : "");
-        lockBtn.textContent = album.locked ? "🔒" : "🔓";
-
-        // If moderator and locked, allow unlock; otherwise show lock status
-        if (userIsModerator && album.locked) {
-          lockBtn.title = "Unlock your album (Moderator)";
-          lockBtn.addEventListener("click", (e) => {
-            e.stopPropagation();
-            showUnlockConfirmModal(album.id);
-          });
-        } else if (album.locked) {
-          lockBtn.title = "Album is locked";
-          lockBtn.addEventListener("click", (e) => {
-            e.stopPropagation();
-            showLockedInfoModal();
-          });
-        } else {
-          lockBtn.title = "Lock your selection";
-          lockBtn.addEventListener("click", (e) => {
-            e.stopPropagation();
-            showLockConfirmModal(album.id);
-          });
-        }
-        card.appendChild(lockBtn);
+      } else if (album.locked) {
+        lockBtn.title = "Album is locked";
+        lockBtn.addEventListener("click", (e) => {
+          e.stopPropagation();
+          showLockedInfoModal();
+        });
+      } else {
+        lockBtn.title = "Lock your selection";
+        lockBtn.addEventListener("click", (e) => {
+          e.stopPropagation();
+          showLockConfirmModal(album.id);
+        });
       }
+      card.appendChild(lockBtn);
     }
 
     // Add unlock button for moderators on locked albums that aren't theirs

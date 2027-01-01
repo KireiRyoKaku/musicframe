@@ -25,6 +25,7 @@ function renderAlbums({ user = { email: "owner" }, moderator = false, revealed =
   ];
   const deleted = [];
   const loaded = [];
+  const actions = [];
   const context = {
     document: {
       getElementById: () => grid,
@@ -44,6 +45,10 @@ function renderAlbums({ user = { email: "owner" }, moderator = false, revealed =
     showCustomAlert: async () => {},
     getMonthKey: () => "current-month",
     loadAlbums: async (monthKey) => loaded.push(monthKey),
+    showEditLinksModal: (id) => actions.push(["edit", id]),
+    showLockConfirmModal: (id) => actions.push(["lock", id]),
+    showUnlockConfirmModal: (id) => actions.push(["unlock", id]),
+    showLockedInfoModal: () => actions.push(["locked"]),
     db: {
       collection: () => ({
         doc: (id) => ({
@@ -62,8 +67,38 @@ function renderAlbums({ user = { email: "owner" }, moderator = false, revealed =
   context.updateAlbums(albums);
   const cards = grid.children.map((wrapper) => wrapper.children.find((child) => child.className === "album-card"));
   const deleteButtons = cards.map((card) => card.children.find((child) => child.className === "delete-album-btn"));
-  return { cards, deleteButtons, deleted, loaded };
+  return { cards, deleteButtons, deleted, loaded, actions };
 }
+
+test("owner can edit and lock their album before identities are revealed", () => {
+  const { cards, actions } = renderAlbums();
+  const edit = cards[0].children.find((child) => child.className === "edit-btn");
+  const lock = cards[0].children.find((child) => child.className === "lock-btn");
+  assert.ok(edit);
+  assert.ok(lock);
+  let stopped = 0;
+  const event = { stopPropagation() { stopped++; } };
+  edit.handlers.click(event);
+  lock.handlers.click(event);
+  assert.equal(stopped, 2);
+  assert.deepEqual(actions, [["edit", "own"], ["lock", "own"]]);
+  assert.equal(cards[1].children.find((child) => child.className === "edit-btn" || child.className.startsWith("lock-btn")), undefined);
+  assert.equal(cards[0].dataset.addedBy, undefined);
+});
+
+test("locked owner controls preserve lock behavior before reveal", () => {
+  const owner = renderAlbums();
+  const locked = owner.cards[2].children.find((child) => child.className === "lock-btn locked");
+  assert.ok(locked);
+  locked.handlers.click({ stopPropagation() {} });
+  assert.deepEqual(owner.actions, [["locked"]]);
+
+  const moderator = renderAlbums({ moderator: true });
+  const unlock = moderator.cards[2].children.find((child) => child.className === "lock-btn locked");
+  unlock.handlers.click({ stopPropagation() {} });
+  assert.deepEqual(moderator.actions, [["unlock", "locked"]]);
+  assert.equal(moderator.cards[1].children.find((child) => child.className === "edit-btn" || child.className.startsWith("lock-btn")), undefined);
+});
 
 test("owner can delete their unlocked album while other identities remain hidden", async () => {
   const { cards, deleteButtons, deleted, loaded } = renderAlbums();
