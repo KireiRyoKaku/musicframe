@@ -66,7 +66,10 @@ class Node {
     return this.children.flatMap((child) => [child, ...child.descendants()])
       .find((child) => child.classList.contains(selector.slice(1))) || null;
   }
-  querySelectorAll() { return []; }
+  querySelectorAll(selector) {
+    return this.descendants().filter((child) => child.classList.contains(selector.slice(1)));
+  }
+  contains(node) { return node === this || this.descendants().includes(node); }
   descendants() { return this.children.flatMap((child) => [child, ...child.descendants()]); }
   getBoundingClientRect() {
     const left = (this.parent?.parent?.children.indexOf(this.parent) || 0) * 100;
@@ -75,7 +78,10 @@ class Node {
   }
   scrollIntoView() { this.scrollCalls = (this.scrollCalls || 0) + 1; }
   scrollTo({ left }) { this.scrollLeft = left; }
-  focus() { this.focused = true; }
+  focus() {
+    this.focused = true;
+    if (this.ownerDocument) this.ownerDocument.activeElement = this;
+  }
   animate(frames, options) { this.animation = { frames, options }; }
   get lastElementChild() { return this.children[this.children.length - 1]; }
   get parentNode() { return this.parent || null; }
@@ -89,8 +95,8 @@ function createFrameys(albums, reducedMotion = false, db = null, participants = 
   const documentHandlers = new Map();
   let nextTimer = 0;
   const document = {
-    createElement: () => new Node(),
-    createElementNS: () => new Node(),
+    createElement: () => Object.assign(new Node(), { ownerDocument: document }),
+    createElementNS: () => Object.assign(new Node(), { ownerDocument: document }),
     getElementById(id) {
       if (!nodes.has(id)) nodes.set(id, new Node());
       return nodes.get(id);
@@ -199,7 +205,10 @@ function mockDatabase(entries = []) {
   const documents = new Map(entries);
   const subscribers = new Map();
   let nextId = 0;
-  const snapshot = (id) => ({ exists: documents.has(id), data: () => documents.get(id) });
+  const snapshot = (id) => {
+    const data = documents.get(id);
+    return { exists: documents.has(id), data: () => data };
+  };
   const db = {
     collection() {
       return {
@@ -214,17 +223,27 @@ function mockDatabase(entries = []) {
           if (!id) id = `generated-${++nextId}`;
           return {
             id,
-            onSnapshot(options, callback) {
-              if (typeof options === "function") callback = options;
+            onSnapshot(options, callback, onError) {
+              if (typeof options === "function") {
+                onError = callback;
+                callback = options;
+              }
               if (!subscribers.has(id)) {
                 const callbacks = new Set();
+                const errors = new Set();
                 const notify = (value) => callbacks.forEach((handler) => handler(value));
                 notify.callbacks = callbacks;
+                notify.errors = errors;
+                notify.error = (error) => errors.forEach((handler) => handler(error));
                 subscribers.set(id, notify);
               }
               subscribers.get(id).callbacks.add(callback);
+              if (onError) subscribers.get(id).errors.add(onError);
               callback(snapshot(id));
-              return () => subscribers.get(id)?.callbacks.delete(callback);
+              return () => {
+                subscribers.get(id)?.callbacks.delete(callback);
+                if (onError) subscribers.get(id)?.errors.delete(onError);
+              };
             },
             async set(data) {
               documents.set(id, data);
@@ -759,6 +778,112 @@ test("voters see and reset their choice until a moderator advances the round", a
   assert.equal(SeasonCore.editableRoundMatches(documents.get(key))[0].round, 1);
   assert.ok(body.querySelector(".season-bracket").descendants()
     .some((node) => node.textContent.includes("Your vote")));
+});
+
+test("vote reset stays pending until both the write and matching snapshot arrive", async () => {
+  for (const snapshotFirst of [true, false]) {
+    const albums = [rated("a", "Alpha", 9), { ...rated("b", "Beta", 8), monthKey: "2025-12" }];
+    let game = SeasonCore.createRoundBracketGame(albums, ["x", "y", "z"], [], () => 0);
+    const match = SeasonCore.editableRoundMatches(game)[0];
+    game = SeasonCore.editRoundVote(game, "x", match.id, albums[match.first].id);
+    const key = "2025-11_2025-11_albums_bracket";
+    const { db, documents, subscribers, snapshot } = mockDatabase([[key, game]]);
+    let release;
+    let calls = 0;
+    const gate = new Promise((resolve) => { release = resolve; });
+    db.runTransaction = async (work) => {
+      calls++;
+      let updated;
+      await work({
+        async get() { return snapshot(key); },
+        set(ref, data) { updated = data; },
+      });
+      if (snapshotFirst) {
+        documents.set(key, updated);
+        subscribers.get(key)(snapshot(key));
+      }
+      await gate;
+      if (!snapshotFirst) documents.set(key, updated);
+    };
+    const app = createFrameys(albums, false, db);
+    const container = new Node();
+    app.makeBracketGame("albums", container);
+    const body = container.children[0].children[1];
+    const reset = () => body.children.find((node) => node.classList.contains("season-reset-vote"));
+    const feedback = () => body.children.find((node) => node.classList.contains("season-vote-feedback"));
+    reset().focus();
+    const waiting = reset().click();
+    await new Promise(setImmediate);
+    assert.equal(reset().textContent, "Resetting…");
+    assert.equal(reset().attributes["aria-busy"], "true");
+    assert.equal(app.context.document.activeElement, reset());
+    assert.match(feedback().textContent, /Resetting/);
+    assert.ok(body.children.filter((node) => node.classList.contains("season-choice")).every((node) => node.disabled));
+    reset().click();
+    assert.equal(calls, 1);
+    release();
+    await waiting;
+    if (!snapshotFirst) {
+      assert.equal(reset().textContent, "Resetting…");
+      subscribers.get(key)(snapshot(key));
+    }
+    assert.equal(reset(), undefined);
+    assert.equal(feedback().textContent, "Vote reset. Choose again.");
+    assert.equal(body.children.filter((node) => node.classList.contains("season-choice"))[0].disabled, false);
+    assert.equal(app.context.document.activeElement, body.children.find((node) => node.classList.contains("season-choice")));
+    assert.equal(documents.get(key).matches[0].votes.x, undefined);
+  }
+});
+
+test("a failed vote reset shows an inline error and allows retry", async () => {
+  const albums = [rated("a", "Alpha", 9), { ...rated("b", "Beta", 8), monthKey: "2025-12" }];
+  let game = SeasonCore.createRoundBracketGame(albums, ["x", "y"], [], () => 0);
+  const match = SeasonCore.editableRoundMatches(game)[0];
+  game = SeasonCore.editRoundVote(game, "x", match.id, albums[match.first].id);
+  const key = "2025-11_2025-11_albums_bracket";
+  const { db, documents, subscribers, snapshot } = mockDatabase([[key, game]]);
+  let reject;
+  db.runTransaction = () => new Promise((resolve, fail) => { reject = fail; });
+  const app = createFrameys(albums, false, db);
+  const container = new Node();
+  app.makeBracketGame("albums", container);
+  const body = container.children[0].children[1];
+  const reset = () => body.children.find((node) => node.classList.contains("season-reset-vote"));
+  const waiting = reset().click();
+  subscribers.get(key)(snapshot(key));
+  assert.equal(reset().textContent, "Resetting…");
+  reject(new Error("Connection failed"));
+  await waiting;
+  assert.equal(documents.get(key), game);
+  assert.equal(reset().textContent, "Reset my vote");
+  assert.equal(reset().attributes["aria-disabled"], undefined);
+  const feedback = body.children.find((node) => node.classList.contains("season-vote-feedback"));
+  assert.equal(feedback.attributes.role, "alert");
+  assert.equal(feedback.textContent, "Connection failed");
+});
+
+test("a failed game listener stops the reset spinner and reports the error", async () => {
+  const albums = [rated("a", "Alpha", 9), { ...rated("b", "Beta", 8), monthKey: "2025-12" }];
+  let game = SeasonCore.createRoundBracketGame(albums, ["x", "y"], [], () => 0);
+  const match = SeasonCore.editableRoundMatches(game)[0];
+  game = SeasonCore.editRoundVote(game, "x", match.id, albums[match.first].id);
+  const key = "2025-11_2025-11_albums_bracket";
+  const { db, subscribers } = mockDatabase([[key, game]]);
+  let reject;
+  db.runTransaction = () => new Promise((resolve, fail) => { reject = fail; });
+  const app = createFrameys(albums, false, db);
+  const container = new Node();
+  app.makeBracketGame("albums", container);
+  const body = container.children[0].children[1];
+  const waiting = body.children.find((node) => node.classList.contains("season-reset-vote")).click();
+  subscribers.get(key).error(new Error("Updates unavailable"));
+  const feedback = body.children.find((node) => node.classList.contains("season-vote-feedback"));
+  assert.equal(feedback.attributes.role, "alert");
+  assert.equal(feedback.textContent, "Updates unavailable Reload the season to reconnect.");
+  assert.equal(body.children.find((node) => node.classList.contains("season-reset-vote")).textContent, "Reset my vote");
+  assert.equal(body.children.find((node) => node.classList.contains("season-reset-vote")).disabled, true);
+  reject(new Error("Updates unavailable"));
+  await waiting;
 });
 
 test("stale vote resets cannot erase a newer vote", async () => {

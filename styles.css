@@ -366,6 +366,25 @@
   color: #fff3cc;
 }
 .season-reset-vote, .season-advance-round { margin-top: 10px; }
+.season-reset-vote[aria-disabled="true"] { opacity: 0.7; cursor: progress; }
+.season-vote-feedback { margin-top: 8px; font-size: 0.875rem; }
+.season-vote-feedback:empty { display: none; }
+.season-vote-feedback[role="alert"] { color: #ffb4b4; }
+.season-vote-reset-progress::before {
+  content: "";
+  display: inline-block;
+  width: 0.85em;
+  height: 0.85em;
+  margin-right: 7px;
+  border: 2px solid rgba(196, 181, 253, 0.35);
+  border-top-color: #c4b5fd;
+  border-radius: 50%;
+  animation: season-vote-spin 0.8s linear infinite;
+}
+@keyframes season-vote-spin { to { transform: rotate(360deg); } }
+@media (prefers-reduced-motion: reduce) {
+  .season-vote-reset-progress::before { animation: none; }
+}
 .season-match-heading { margin-top: 18px; color: #c4b5fd; }
 .season-choice:hover:not(:disabled), .season-secondary:hover:not(:disabled) { background: #554976; }
 .season-track-player {

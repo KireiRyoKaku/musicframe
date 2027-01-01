@@ -881,9 +881,31 @@
     let resetSelection = null;
     let disconnectBracket = () => {};
     let latestSnapshot = null;
+    let listenerFailed = false;
+    const pendingVoteResets = new Map();
+    const voteResetFeedback = new Map();
     const renderSnapshot = (snapshot) => {
       if (season !== active) return;
+      const focusedResetMatch = body.contains(document.activeElement) ? document.activeElement?.dataset?.resetMatchId : null;
       latestSnapshot = snapshot;
+      if (!snapshot.exists) {
+        pendingVoteResets.clear();
+        voteResetFeedback.clear();
+      } else {
+        const current = snapshot.data();
+        for (const [id, pending] of pendingVoteResets) {
+          if (currentUser?.email !== pending.email || current.format !== "single-elimination-v4" ||
+              (current.resetVersion ?? 0) !== pending.resetVersion) {
+            pendingVoteResets.delete(id);
+          } else if (pending.committedRevision !== null && (current.revision ?? 0) >= pending.committedRevision) {
+            pendingVoteResets.delete(id);
+            const match = SeasonCore.editableRoundMatches(current).find((item) => item.id === id);
+            if (match && !match.votes[pending.email]) {
+              voteResetFeedback.set(id, { email: pending.email, text: "Vote reset. Choose again.", error: false });
+            }
+          }
+        }
+      }
       disconnectBracket();
       disconnectBracket = () => {};
       body.replaceChildren();
@@ -1022,6 +1044,16 @@
             body.append(element("p", `Tie: vote again (attempt ${match.attempt}).`, "season-note"));
           }
           const ownVote = match.votes[currentUser?.email];
+          const pendingReset = pendingVoteResets.get(match.id);
+          let storedFeedback = voteResetFeedback.get(match.id);
+          if (ownVote && storedFeedback && !storedFeedback.error) {
+            voteResetFeedback.delete(match.id);
+            storedFeedback = null;
+          }
+          const feedback = storedFeedback?.email === currentUser?.email ? storedFeedback : null;
+          const resetStatus = element("p", pendingReset ? "Resetting your vote…" : feedback?.text || "",
+            `season-note season-vote-feedback${pendingReset ? " season-vote-reset-progress" : ""}`);
+          resetStatus.setAttribute("role", feedback?.error && !pendingReset ? "alert" : "status");
           if (ownVote) {
             const picked = game.candidates.find((candidate) => candidate.id === ownVote);
             body.append(element("p", picked ? `You picked: ${name(picked)}` : "Your recorded choice is unavailable.", "season-note"));
@@ -1029,11 +1061,13 @@
           for (const index of [match.first, match.second]) {
             const candidate = game.candidates[index];
             const vote = element("button", `${name(candidate)} · ${monthLabel(candidate.monthKey)}`, "season-choice");
-            vote.disabled = !game.voters.includes(currentUser?.email) || Boolean(ownVote);
+            vote.disabled = listenerFailed || !game.voters.includes(currentUser?.email) || Boolean(ownVote) || Boolean(pendingReset);
+            vote.dataset.matchId = match.id;
             vote.setAttribute("aria-pressed", ownVote === candidate.id ? "true" : "false");
             if (ownVote === candidate.id) vote.classList.add("season-choice-selected");
             vote.addEventListener("click", async () => {
               const email = currentUser?.email;
+              voteResetFeedback.delete(match.id);
               vote.disabled = true;
               try {
                 const draw = Math.random();
@@ -1068,14 +1102,31 @@
               body.append(vote);
             }
           }
-          if (game.format === "single-elimination-v4" && ownVote && game.voters.includes(currentUser?.email)) {
-            const clear = element("button", "Reset my vote", "season-secondary season-reset-vote");
+          if (game.format === "single-elimination-v4" && (ownVote || pendingReset) && game.voters.includes(currentUser?.email)) {
+            const clear = element("button", pendingReset ? "Resetting…" : "Reset my vote", "season-secondary season-reset-vote");
             clear.type = "button";
-            clear.setAttribute("aria-label", `Reset my vote for match ${roundMatches.indexOf(match) + 1}`);
+            clear.disabled = listenerFailed;
+            clear.dataset.resetMatchId = match.id;
+            clear.setAttribute("aria-label", `${pendingReset ? "Resetting" : "Reset my"} vote for match ${roundMatches.indexOf(match) + 1}`);
+            if (pendingReset) {
+              clear.setAttribute("aria-disabled", "true");
+              clear.setAttribute("aria-busy", "true");
+            }
             clear.addEventListener("click", async () => {
+              if (pendingVoteResets.has(match.id)) return;
               const email = currentUser?.email;
-              clear.disabled = true;
+              const pending = { email, resetVersion: game.resetVersion ?? 0, committedRevision: null };
+              pendingVoteResets.set(match.id, pending);
+              voteResetFeedback.delete(match.id);
+              clear.textContent = "Resetting…";
+              clear.setAttribute("aria-label", `Resetting vote for match ${roundMatches.indexOf(match) + 1}`);
+              clear.setAttribute("aria-disabled", "true");
+              clear.setAttribute("aria-busy", "true");
+              resetStatus.textContent = "Resetting your vote…";
+              resetStatus.classList.add("season-vote-reset-progress");
+              resetStatus.setAttribute("role", "status");
               try {
+                let result;
                 await db.runTransaction(async (transaction) => {
                   if (season !== active || currentUser?.email !== email) throw new Error("The season or signed-in user has changed.");
                   if (flow) await flow.check(transaction, type);
@@ -1089,16 +1140,26 @@
                       currentMatch.second !== match.second || currentMatch.votes[email] !== ownVote) {
                     throw new Error("This matchup has changed. Review it before resetting your vote.");
                   }
-                  transaction.set(ref, SeasonCore.editRoundVote(current, email, match.id, null));
+                  result = SeasonCore.editRoundVote(current, email, match.id, null);
+                  transaction.set(ref, result);
                 });
-                $("seasonStatus").textContent = "Your vote was reset. You can choose again.";
+                if (pendingVoteResets.get(match.id) === pending) {
+                  pending.committedRevision = result.revision;
+                  if (latestSnapshot && (!latestSnapshot.exists ||
+                      (latestSnapshot.data().revision ?? 0) >= pending.committedRevision)) renderSnapshot(latestSnapshot);
+                }
               } catch (error) {
                 report(error);
-                clear.disabled = false;
+                if (pendingVoteResets.get(match.id) === pending) {
+                  pendingVoteResets.delete(match.id);
+                  voteResetFeedback.set(match.id, { email, text: error.message || "Unable to reset your vote.", error: true });
+                  if (latestSnapshot) renderSnapshot(latestSnapshot);
+                }
               }
             });
             body.append(clear);
           }
+          body.append(resetStatus);
         }
         if (game.format === "single-elimination-v4") {
           const advance = element("button", "Advance to next round", "season-secondary season-advance-round");
@@ -1204,8 +1265,23 @@
       const bracket = bracketView(game, currentMatches, playback?.control);
       body.append(bracket.node);
       disconnectBracket = bracket.connect();
+      if (focusedResetMatch) {
+        const reset = [...body.querySelectorAll(".season-reset-vote")]
+          .find((button) => button.dataset.resetMatchId === focusedResetMatch);
+        const choice = [...body.querySelectorAll(".season-choice")]
+          .find((button) => button.dataset.matchId === focusedResetMatch && !button.disabled);
+        (reset || choice)?.focus({ preventScroll: true });
+      }
     };
     const unsubscribe = ref.onSnapshot(renderSnapshot, (error) => {
+      listenerFailed = true;
+      for (const [id, pending] of pendingVoteResets) {
+        voteResetFeedback.set(id, {
+          email: pending.email, text: `${error.message || "Unable to load vote updates."} Reload the season to reconnect.`, error: true,
+        });
+      }
+      pendingVoteResets.clear();
+      if (latestSnapshot) renderSnapshot(latestSnapshot);
       latestSnapshot = null;
       flow?.update(type, false);
       report(error);
@@ -1215,6 +1291,8 @@
     };
     document.addEventListener("musicframe:moderators-changed", refreshModeratorControls);
     listeners.push(() => {
+      pendingVoteResets.clear();
+      voteResetFeedback.clear();
       playback?.stop();
       disconnectBracket();
       document.removeEventListener("musicframe:moderators-changed", refreshModeratorControls);
