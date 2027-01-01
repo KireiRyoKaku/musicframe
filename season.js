@@ -7,6 +7,8 @@
   let genreTooltipTrigger = null;
   let genreTooltipTimer = null;
   let highlightIndex = 0;
+  let highlightResizeObserver = null;
+  let observedHighlight = null;
   let selectedSection = "stats";
   let highlightSection = "stats";
   const highlightIndexes = { stats: 0, awards: 6 };
@@ -32,6 +34,9 @@
   function stopListeners() {
     hideGenreTooltip();
     stopActiveTrack?.();
+    highlightResizeObserver?.disconnect();
+    observedHighlight = null;
+    $("seasonHighlights").style.height = "";
     if (season?.frameyTimers) season.frameyTimers.forEach(clearTimeout);
     listeners.forEach((unsubscribe) => unsubscribe());
     listeners = [];
@@ -266,6 +271,7 @@
         results.classList.remove("hidden");
         button.textContent = "Results revealed";
         status.textContent = "Winner revealed. Full results are shown.";
+        resizeHighlightTrack();
       };
       if (window.matchMedia("(prefers-reduced-motion: reduce)").matches) {
         finish();
@@ -288,6 +294,7 @@
         selected.classList.add("season-framey-selected");
         nominees.classList.add("season-framey-revealing");
         nominees.classList.remove("season-framey-concealing");
+        resizeHighlightTrack();
         covers.forEach((cover, index) => {
           const target = cover.getBoundingClientRect();
           if (typeof cover.animate === "function" && target.width && target.height) {
@@ -423,12 +430,35 @@
     return `${Math.floor(whole / 3600)}:${String(Math.floor(whole % 3600 / 60)).padStart(2, "0")}:${String(whole % 60).padStart(2, "0")}`;
   }
 
+  function resizeHighlightTrack() {
+    const track = $("seasonHighlights");
+    const slide = track.children[highlightIndex];
+    if (!slide) return;
+    if (observedHighlight !== slide) {
+      highlightResizeObserver?.disconnect();
+      observedHighlight = slide;
+      if (typeof ResizeObserver !== "undefined") {
+        highlightResizeObserver = highlightResizeObserver || new ResizeObserver(resizeHighlightTrack);
+        highlightResizeObserver.observe(slide);
+      }
+    }
+    const height = slide.getBoundingClientRect().height;
+    if (height > 0) track.style.height = `${Math.ceil(height)}px`;
+  }
+
   function setHighlightIndex(index) {
     const [start, end] = highlightRanges[highlightSection];
     highlightIndex = Math.max(start, Math.min(end - 1, index));
     highlightIndexes[highlightSection] = highlightIndex;
     $("seasonHighlightPrevious").disabled = highlightIndex === start;
-    $("seasonHighlightNext").disabled = highlightIndex === end - 1;
+    const next = $("seasonHighlightNext");
+    const nextSection = highlightIndex === end - 1 ? (highlightSection === "stats" ? "Awards" : "Games") : null;
+    next.disabled = false;
+    next.textContent = nextSection ? `Next: ${nextSection} →` : "Next →";
+    next.setAttribute("aria-controls", nextSection === "Games" ? "seasonGamesPanel" :
+      nextSection === "Awards" ? "seasonHighlightsPanel" : "seasonHighlights");
+    if (nextSection) next.setAttribute("aria-label", `Next section: ${nextSection}`);
+    else next.removeAttribute("aria-label");
     $("seasonHighlightPosition").textContent = `${highlightIndex - start + 1} / ${end - start} · ${highlightTitles[highlightIndex]}`;
     if (highlightTitles[highlightIndex] !== "Genres heard") hideGenreTooltip();
     document.querySelectorAll(".season-highlight-dot").forEach((button, i) => {
@@ -444,6 +474,7 @@
         control.tabIndex = i === highlightIndex ? 0 : -1;
       });
     });
+    resizeHighlightTrack();
   }
 
   function goToHighlight(index, behavior) {
@@ -1589,8 +1620,22 @@
   });
   window.addEventListener("scroll", positionGenreTooltip, true);
   window.addEventListener("resize", positionGenreTooltip);
+  window.addEventListener("resize", resizeHighlightTrack);
   $("seasonHighlightPrevious").addEventListener("click", () => goToHighlight(highlightIndex - 1));
-  $("seasonHighlightNext").addEventListener("click", () => goToHighlight(highlightIndex + 1));
+  $("seasonHighlightNext").addEventListener("click", () => {
+    if (highlightIndex < highlightRanges[highlightSection][1] - 1) {
+      goToHighlight(highlightIndex + 1);
+      return;
+    }
+    const section = highlightSection === "stats" ? "awards" : "games";
+    if (section === "awards") highlightIndexes.awards = highlightRanges.awards[0];
+    selectSeasonSection(section);
+    $(section === "awards" ? "seasonAwardsTab" : "seasonGamesTab").focus({ preventScroll: true });
+    page.scrollIntoView({
+      behavior: window.matchMedia("(prefers-reduced-motion: reduce)").matches ? "auto" : "smooth",
+      block: "start",
+    });
+  });
   document.querySelectorAll(".season-highlight-dot").forEach((button, index) => {
     button.addEventListener("click", () => goToHighlight(index));
   });

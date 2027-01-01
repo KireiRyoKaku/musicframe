@@ -70,7 +70,8 @@ class Node {
   descendants() { return this.children.flatMap((child) => [child, ...child.descendants()]); }
   getBoundingClientRect() {
     const left = (this.parent?.parent?.children.indexOf(this.parent) || 0) * 100;
-    return { left, right: left + 80, top: 0, bottom: 80, width: 80, height: 80 };
+    const height = this.testHeight ?? 80;
+    return { left, right: left + 80, top: 0, bottom: height, width: 80, height };
   }
   scrollIntoView() { this.scrollCalls = (this.scrollCalls || 0) + 1; }
   scrollTo({ left }) { this.scrollLeft = left; }
@@ -408,13 +409,69 @@ test("season sections separate stats, awards and games while preserving carousel
   assert.equal(track.scrollLeft, 300);
   track.handlers.keydown({ target: track, currentTarget: track, key: "End", preventDefault() {} });
   assert.match(app.nodes.get("seasonHighlightPosition").textContent, /^5 \/ 5/);
-  assert.equal(app.nodes.get("seasonHighlightNext").disabled, true);
+  assert.equal(app.nodes.get("seasonHighlightNext").disabled, false);
   track.scrollLeft = 200;
   track.handlers.scroll({ currentTarget: track });
   assert.match(app.nodes.get("seasonHighlightPosition").textContent, /^3 \/ 5/);
   app.nodes.get("seasonStatsTab").click();
   assert.match(app.nodes.get("seasonHighlightPosition").textContent, /^2 \/ 6/);
   assert.equal(track.scrollLeft, 100);
+});
+
+test("the last slide continues to the next section and starts awards at the beginning", () => {
+  const app = createFrameys([rated("a", "Alpha", 9)], true);
+  const track = app.nodes.get("seasonHighlights");
+  const next = app.nodes.get("seasonHighlightNext");
+  const end = () => track.handlers.keydown({ target: track, currentTarget: track, key: "End", preventDefault() {} });
+  app.nodes.get("seasonAwardsTab").click();
+  app.nodes.get("seasonHighlightNext").click();
+  app.nodes.get("seasonStatsTab").click();
+  end();
+  assert.equal(next.disabled, false);
+  assert.equal(next.textContent, "Next: Awards →");
+  assert.equal(next.attributes["aria-controls"], "seasonHighlightsPanel");
+  next.click();
+  assert.equal(app.nodes.get("seasonAwardsTab").attributes["aria-pressed"], "true");
+  assert.equal(app.nodes.get("seasonAwardsTab").focused, true);
+  assert.match(app.nodes.get("seasonHighlightPosition").textContent, /^1 \/ 5/);
+  assert.equal(next.textContent, "Next →");
+  assert.equal(next.attributes["aria-controls"], "seasonHighlights");
+  end();
+  assert.equal(next.textContent, "Next: Games →");
+  assert.equal(next.attributes["aria-controls"], "seasonGamesPanel");
+  next.click();
+  assert.equal(app.nodes.get("seasonGamesTab").attributes["aria-pressed"], "true");
+  assert.equal(app.nodes.get("seasonGamesTab").focused, true);
+  assert.equal(app.nodes.get("seasonGamesPanel").classList.contains("hidden"), false);
+  assert.equal(app.nodes.get("seasonHighlightsPanel").classList.contains("hidden"), true);
+  assert.equal(app.nodes.get("seasonPage").scrollCalls, 2);
+});
+
+test("carousel height follows the active slide and its changing content", () => {
+  const app = createFrameys([rated("a", "Alpha", 9)]);
+  const track = app.nodes.get("seasonHighlights");
+  let observer;
+  app.context.ResizeObserver = class {
+    constructor(callback) { this.callback = callback; observer = this; }
+    observe(target) { this.target = target; }
+    disconnect() { this.target = null; }
+  };
+  track.children[1].testHeight = 340;
+  track.children[5].testHeight = 1600;
+  app.nodes.get("seasonHighlightNext").click();
+  assert.equal(track.style.height, "340px");
+  assert.equal(observer.target, track.children[1]);
+  track.children[1].testHeight = 470;
+  observer.callback();
+  assert.equal(track.style.height, "470px");
+  app.nodes.get("seasonAwardsTab").click();
+  assert.equal(track.style.height, "80px");
+  assert.equal(observer.target, track.children[6]);
+  app.nodes.get("seasonStatsTab").click();
+  assert.equal(track.style.height, "470px");
+  app.nodes.get("seasonClose").click();
+  assert.equal(observer.target, null);
+  assert.equal(track.style.height, "");
 });
 
 test("reveals the first-place award before the other monthly placement statistics", () => {

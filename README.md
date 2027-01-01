@@ -133,6 +133,7 @@ button remain visible at the top while scrolling. Use **📊 Stats**, **🏆 Awa
 and **🎮 Games** to switch between the season's three sections.
 The highlights can be explored by swiping or scrolling horizontally,
 using the navigation buttons, or focusing the highlights and using arrow keys.
+The Next button on the last slide continues to the next section.
 After the season facts, the Frameys open with slides for the most mediocre,
 lowest-rated and highest-rated albums.
 The monthly placement leader award reveals who added the most first-place

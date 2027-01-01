@@ -125,7 +125,9 @@
 }
 .season-highlights-track {
   display: flex;
+  align-items: flex-start;
   overflow-x: auto;
+  overflow-y: hidden;
   overscroll-behavior-x: contain;
   scroll-snap-type: x mandatory;
   scrollbar-width: none;
@@ -339,6 +341,13 @@
 }
 @media (max-width: 600px) {
   .season-highlight { min-height: 310px; }
+  .season-highlight .season-stat-heading { padding: 0 18px; }
+  .season-framey-contenders:not(.season-framey-revealing) {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: 10px;
+  }
+  .season-framey-contenders:not(.season-framey-revealing) .season-result-cover { width: min(110px, 100%); }
+  .season-duration-results .season-result { align-items: center; text-align: center; }
   .season-highlights-controls { display: grid; grid-template-columns: 1fr 1fr; gap: 10px 6px; }
   .season-highlights-controls .season-secondary { padding: 9px 6px; font-size: 0.8rem; }
   .season-highlights-controls #seasonHighlightPrevious { grid-column: 1; grid-row: 1; justify-self: start; }
